@@ -78,10 +78,20 @@ MEM="${MEM:-4G}"                           # 4G fits an 8G host; virtio-balloon
                                            # back to the host. IceCat auto-skips
                                            # under 16G (EWW in Emacs is the default browser).
 CPUS="${CPUS:-$(nproc)}"
-CLOUD_IMG="$VM_DIR/debian-builder-base.qcow2"
-CLOUD_IMG_URL="${CLOUD_IMG_URL:-https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2}"
+# Pinned dated Debian 12 cloud image (not /latest). SHA-512 from Debian's
+# SHA512SUMS for this release: https://cloud.debian.org/images/cloud/bookworm/20261117-2665/SHA512SUMS
+CLOUD_IMG_RELEASE="20261117-2665"
+CLOUD_IMG_NAME="debian-12-genericcloud-amd64-${CLOUD_IMG_RELEASE}.qcow2"
+CLOUD_IMG="$VM_DIR/$CLOUD_IMG_NAME"
+CLOUD_IMG_URL="${CLOUD_IMG_URL:-https://cloud.debian.org/images/cloud/bookworm/${CLOUD_IMG_RELEASE}/${CLOUD_IMG_NAME}}"
+CLOUD_IMG_SHA512="${CLOUD_IMG_SHA512:-946b917a37882f16e5b3b0b2cbe5744637d0cd36190b5b53cbb21d14a54557d5b45e9e523021b8f52c1707dbe470489f3515458e0680ded76ee2574b4a8daf1b}"
 
 dl() { command -v curl >/dev/null 2>&1 && curl -fL# -o "$1" "$2" || wget -O "$1" "$2"; }
+verify_cloud_img() {
+  command -v sha512sum >/dev/null 2>&1 || die "need sha512sum to verify the Debian cloud image"
+  echo "$CLOUD_IMG_SHA512  $CLOUD_IMG" | sha512sum -c --quiet - \
+    || die "Debian cloud image SHA-512 mismatch for $CLOUD_IMG"
+}
 
 # ── prerequisites: qemu, an ISO tool for the seed, kvm access ────────────────
 ISO_TOOL=""
@@ -212,7 +222,12 @@ EOF
 # ── provision disks ───────────────────────────────────────────────────────────
 provision() {
   mkdir -p "$VM_DIR"
-  [[ -f "$CLOUD_IMG" ]] || { header "Fetching Debian cloud image (builder base)"; dl "$CLOUD_IMG" "$CLOUD_IMG_URL" || die "cloud image download failed"; }
+  if [[ ! -f "$CLOUD_IMG" ]]; then
+    header "Fetching Debian cloud image ${CLOUD_IMG_RELEASE}"
+    dl "$CLOUD_IMG.part" "$CLOUD_IMG_URL" || { rm -f "$CLOUD_IMG.part"; die "cloud image download failed"; }
+    mv -f "$CLOUD_IMG.part" "$CLOUD_IMG"
+  fi
+  verify_cloud_img
   # KEEP the builder overlay across runs: phase 1's host-side checkpoints
   # (/var/log/lfs-host.state, lfs-parts.env) live on it, and losing them would
   # make libre/setup re-partition and WIPE the target on resume. Delete the whole

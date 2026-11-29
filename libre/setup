@@ -186,6 +186,59 @@ EndSection
 EOF
 }
 
+# Directory of this script (libre/). Used to find sources.sha256.
+LIBRE_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+find_sha256_manifest() {
+  local m
+  if [[ -n "${LIBRE_SHA256_MANIFEST:-}" && -f "$LIBRE_SHA256_MANIFEST" ]]; then
+    printf '%s\n' "$LIBRE_SHA256_MANIFEST"
+    return 0
+  fi
+  for m in \
+    "${LIBRE_SELF_DIR:-}/sources.sha256" \
+    "$(dirname "${BASH_SOURCE[0]}")/sources.sha256" \
+    /tmp/sources.sha256 \
+    /sources/sources.sha256 \
+    "${LFS:-/mnt/lfs}/sources/sources.sha256" \
+    /root/legenddots/libre/sources.sha256
+  do
+    [[ -n "$m" && -f "$m" ]] && { printf '%s\n' "$m"; return 0; }
+  done
+  return 1
+}
+
+verify_source() {
+  local f="$1" base manifest expected actual
+  [[ -e "$f" ]] || die "missing source: $f"
+  base=$(basename "$f")
+  manifest=$(find_sha256_manifest) || die "SHA-256 manifest not found (needed for $base)"
+  expected=$(awk -v b="$base" 'NF>=2 && $1 !~ /^#/ && $2==b {print $1; exit}' "$manifest")
+  [[ -n "$expected" ]] || die "no SHA-256 in the manifest for $base"
+  actual=$(sha256sum -- "$f" | awk '{print $1}')
+  [[ "$actual" == "$expected" ]] || die "SHA-256 mismatch for $base (expected $expected, got $actual)"
+}
+
+# Copy the verify helpers into a generated script (phase12 / chroot).
+install_verify_fns() {
+  local dest="$1"
+  {
+    echo '#!/bin/bash'
+    echo 'die() { echo -e "  ✗ $*" >&2; exit 1; }'
+    declare -f find_sha256_manifest
+    declare -f verify_source
+  } > "$dest"
+}
+
+install_manifest_on_target() {
+  local man
+  man=$(find_sha256_manifest) || die "SHA-256 manifest not found"
+  mkdir -p "${LFS}/sources"
+  cp -f "$man" "$LFS/sources/sources.sha256"
+  chmod a+r "$LFS/sources/sources.sha256"
+  export LIBRE_SHA256_MANIFEST="$LFS/sources/sources.sha256"
+}
+
 # =============================================================================
 # PHASE DETECTION
 # =============================================================================
@@ -440,9 +493,16 @@ if ! step_done sources || [[ ! -s "$LFS/sources/coreutils-9.7-i18n-1.patch" || !
   failed=()
   for f in "${!PKGS[@]}"; do
     out="$LFS/sources/$f"
-    [[ -s "$out" ]] && continue
+    if [[ -s "$out" ]]; then
+      verify_source "$out"
+      continue
+    fi
     info "Downloading $f..."
-    fetch_src "$out" "${PKGS[$f]}" || { warn "Failed: $f"; failed+=("$f"); }
+    if fetch_src "$out" "${PKGS[$f]}"; then
+      verify_source "$out"
+    else
+      warn "Failed: $f"; failed+=("$f")
+    fi
   done
 
   for url in \
@@ -453,12 +513,22 @@ if ! step_done sources || [[ ! -s "$LFS/sources/coreutils-9.7-i18n-1.patch" || !
     "https://www.linuxfromscratch.org/patches/lfs/12.4/coreutils-9.7-i18n-1.patch" \
     "https://www.linuxfromscratch.org/patches/lfs/12.4/expect-5.45.4-gcc15-1.patch"; do
     out="$LFS/sources/$(basename "$url")"
-    [[ -s "$out" ]] || fetch_src "$out" "$url" || { warn "Failed patch: $(basename "$url")"; failed+=("$(basename "$url")"); }
+    if [[ -s "$out" ]]; then
+      verify_source "$out"
+    else
+      fetch_src "$out" "$url" || { warn "Failed patch: $(basename "$url")"; failed+=("$(basename "$url")"); continue; }
+      verify_source "$out"
+    fi
   done
 
   # Don't checkpoint a half-downloaded source set: re-running retries the rest.
   (( ${#failed[@]} == 0 )) || die "${#failed[@]} source(s) failed to download: ${failed[*]} — re-run to retry"
+  install_manifest_on_target
   mark_step sources
+fi
+# Keep the manifest on the target on resume, so later bpkg/fetch can verify.
+if [[ -d "${LFS:-}/sources" ]]; then
+  install_manifest_on_target
 fi
 
 # ── LFS directory layout + lfs user ─────────────────────────────────────────
@@ -529,10 +599,15 @@ fi
 # =============================================================================
 # PHASE 1a — Cross-toolchain + Temporary Tools (runs as lfs user)
 # =============================================================================
+install_verify_fns /tmp/libre-verify.sh
+chmod a+r /tmp/libre-verify.sh "$LFS/sources/sources.sha256" 2>/dev/null || true
 cat > /tmp/lfs-phase12.sh << 'PHASE12'
 #!/bin/bash
 set -euo pipefail
 source ~/.bashrc
+# shellcheck disable=SC1091
+source /tmp/libre-verify.sh
+export LIBRE_SHA256_MANIFEST="${LIBRE_SHA256_MANIFEST:-$LFS/sources/sources.sha256}"
 
 LFS="${LFS:-/mnt/lfs}"
 LFS_TGT="${LFS_TGT:-x86_64-lfs-linux-gnu}"
@@ -546,6 +621,7 @@ mark() { echo "$1" >> "$STATE"; }
 
 bpkg() {
   local arc="$1"; shift
+  verify_source "$arc"
   local d; d=$(mktemp -d "$SRC/build.XXXXXX")
   tar -xf "$arc" -C "$d" --strip-components=1
   pushd "$d" >/dev/null
@@ -584,9 +660,9 @@ fi
 if ! is_done gcc_p1; then
   echo "==> GCC (pass 1)"
   bpkg "$SRC/gcc-15.2.0.tar.xz" bash -c "
-    tar -xf \$SRC/mpfr-4.2.2.tar.xz; mv mpfr-4.2.2 mpfr
-    tar -xf \$SRC/gmp-6.3.0.tar.xz; mv gmp-6.3.0  gmp
-    tar -xf \$SRC/mpc-1.3.1.tar.gz; mv mpc-1.3.1  mpc
+    verify_source \$SRC/mpfr-4.2.2.tar.xz; tar -xf \$SRC/mpfr-4.2.2.tar.xz; mv mpfr-4.2.2 mpfr
+    verify_source \$SRC/gmp-6.3.0.tar.xz; tar -xf \$SRC/gmp-6.3.0.tar.xz; mv gmp-6.3.0  gmp
+    verify_source \$SRC/mpc-1.3.1.tar.gz; tar -xf \$SRC/mpc-1.3.1.tar.gz; mv mpc-1.3.1  mpc
     sed -e '/m64=/s/lib64/lib/' -i.orig gcc/config/i386/t-linux64
     mkdir build; cd build
     ../configure --target=\$LFS_TGT --prefix=\$LFS/tools \
@@ -772,9 +848,9 @@ p2 binutils_p2 "$SRC/binutils-2.45.tar.xz" bash -c "
 "
 
 p2 gcc_p2 "$SRC/gcc-15.2.0.tar.xz" bash -c "
-  tar -xf \$SRC/mpfr-4.2.2.tar.xz; mv mpfr-4.2.2 mpfr
-  tar -xf \$SRC/gmp-6.3.0.tar.xz; mv gmp-6.3.0  gmp
-  tar -xf \$SRC/mpc-1.3.1.tar.gz; mv mpc-1.3.1  mpc
+  verify_source \$SRC/mpfr-4.2.2.tar.xz; tar -xf \$SRC/mpfr-4.2.2.tar.xz; mv mpfr-4.2.2 mpfr
+  verify_source \$SRC/gmp-6.3.0.tar.xz; tar -xf \$SRC/gmp-6.3.0.tar.xz; mv gmp-6.3.0  gmp
+  verify_source \$SRC/mpc-1.3.1.tar.gz; tar -xf \$SRC/mpc-1.3.1.tar.gz; mv mpc-1.3.1  mpc
   sed -e '/m64=/s/lib64/lib/' -i.orig gcc/config/i386/t-linux64
   sed '/thread_header =/s/@.*@/gthr-posix.h/' \
     -i libgcc/Makefile.in libstdc++-v3/include/Makefile.in
@@ -850,6 +926,11 @@ fi
 # PHASE 1c — Base system in chroot
 # =============================================================================
 mkdir -p "$LFS/tmp"
+install_verify_fns "$LFS/tmp/libre-verify.sh"
+man=$(find_sha256_manifest) || die "SHA-256 manifest not found"
+cp -f "$man" "$LFS/tmp/sources.sha256"
+cp -f "$man" "$LFS/sources/sources.sha256"
+chmod a+r "$LFS/tmp/libre-verify.sh" "$LFS/tmp/sources.sha256"
 cat > "$LFS/tmp/lfs-chroot.sh" << 'CHROOT'
 #!/bin/bash
 set -euo pipefail
@@ -857,6 +938,9 @@ export HOME=/root TERM=${TERM:-dumb} PS1='(lfs chroot) \u:\w\$ '
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export MAKEFLAGS="${MAKEFLAGS:--j3}"
 export SRC=/sources            # exported: the per-package "bash -c" snippets use \$SRC
+# shellcheck disable=SC1091
+source /tmp/libre-verify.sh
+export LIBRE_SHA256_MANIFEST="${LIBRE_SHA256_MANIFEST:-/tmp/sources.sha256}"
 
 STATE=/tmp/lfs-chroot.state
 touch "$STATE"
@@ -865,6 +949,7 @@ mark() { echo "$1" >> "$STATE"; }
 
 bpkg() {
   local arc="$1"; shift
+  verify_source "$arc"
   local d; d=$(mktemp -d "$SRC/build.XXXXXX")
   tar -xf "$arc" -C "$d" --strip-components=1
   pushd "$d" >/dev/null
@@ -1048,7 +1133,7 @@ EOF2
 if ! is_done tzdata_f; then
   echo "==> tzdata 2025b"
   td=$(mktemp -d "$SRC/build.XXXXXX")
-  tar -xf "$SRC/tzdata2025b.tar.gz" -C "$td"
+  verify_source "$SRC/tzdata2025b.tar.gz"; tar -xf "$SRC/tzdata2025b.tar.gz" -C "$td"
   ( cd "$td"
     ZONEINFO=/usr/share/zoneinfo
     mkdir -pv $ZONEINFO/{posix,right}
@@ -1893,11 +1978,12 @@ fetch() {
     done
     mv -f "$out.part" "$out"
   fi
+  verify_source "$out"
   echo "$out"
 }
 
-# Fetch a tarball and require a SHA-256 pin (FLTK and Dillo; most other
-# phase-2 fetches are not pinned).
+# Fetch a tarball and also check an explicit SHA-256 pin (FLTK and Dillo).
+# Every fetch() already verifies the file against libre/sources.sha256.
 fetch_sha() {
   local url="$1" sha="$2" a
   a=$(fetch "$url")
@@ -1906,7 +1992,18 @@ fetch_sha() {
 }
 
 bpkg() {
+  local allow_unpinned=0
+  if [[ "${1:-}" == --allow-unpinned ]]; then allow_unpinned=1; shift; fi
   local archive="$1"; shift
+  if (( allow_unpinned )); then
+    if find_sha256_manifest >/dev/null && awk -v b="$(basename "$archive")" 'NF>=2 && $1 !~ /^#/ && $2==b {found=1; exit 0} END{exit !found}' "$(find_sha256_manifest)"; then
+      verify_source "$archive"
+    else
+      warn "no manifest pin for $(basename "$archive") — extracting a generated or local archive"
+    fi
+  else
+    verify_source "$archive"
+  fi
   local bdir; bdir=$(mktemp -d "$SOURCES/build.XXXXXX")
   tar -xf "$archive" -C "$bdir" --strip-components=1
   pushd "$bdir" >/dev/null
@@ -2439,6 +2536,10 @@ CA_BUNDLE_SHA256="a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d005
 if ! step_done ca_certs; then
   header "CA certificates (Mozilla bundle ${CA_BUNDLE_DATE}, sha256-pinned)"
   mkdir -p /etc/ssl/certs
+  if [[ -s /etc/ssl/certs/ca-certificates.crt ]]; then
+    echo "${CA_BUNDLE_SHA256}  /etc/ssl/certs/ca-certificates.crt" | sha256sum -c --quiet - \
+      || { warn "existing CA bundle does not match the pin — replacing it"; rm -f /etc/ssl/certs/ca-certificates.crt; }
+  fi
   if [[ ! -s /etc/ssl/certs/ca-certificates.crt ]]; then
     ca="$SOURCES/cacert-${CA_BUNDLE_DATE}.pem"
     if [[ ! -s "$ca" ]]; then
@@ -2451,6 +2552,8 @@ if ! step_done ca_certs; then
       || { rm -f "$ca"; die "CA bundle checksum mismatch — refusing to trust it"; }
     install -m644 "$ca" /etc/ssl/certs/ca-certificates.crt
   fi
+  echo "${CA_BUNDLE_SHA256}  /etc/ssl/certs/ca-certificates.crt" | sha256sum -c --quiet - \
+    || die "installed CA bundle does not match the pin — refusing to trust it"
   ln -sfn certs/ca-certificates.crt /etc/ssl/cert.pem
   wget -q --timeout=30 --tries=2 --spider https://curl.se/ \
     || die "https still fails after installing the CA bundle (check DNS: /etc/resolv.conf)"
@@ -2680,9 +2783,9 @@ if ! step_done llvm; then
   al=$(fetch "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VER}/third-party-${LLVM_VER}.src.tar.xz")
   rm -rf "$SOURCES"/llvm.??????   # half-built tree from a failed run
   wd=$(mktemp -d "$SOURCES/llvm.XXXXXX")
-  tar -xf "$a"  -C "$wd"
-  tar -xf "$ac" -C "$wd"
-  tar -xf "$al" -C "$wd"
+  verify_source "$a";  tar -xf "$a"  -C "$wd"
+  verify_source "$ac"; tar -xf "$ac" -C "$wd"
+  verify_source "$al"; tar -xf "$al" -C "$wd"
   mv "$wd/cmake-${LLVM_VER}.src" "$wd/cmake"
   mv "$wd/third-party-${LLVM_VER}.src" "$wd/third-party"
   pushd "$wd/llvm-${LLVM_VER}.src" >/dev/null
@@ -3067,7 +3170,8 @@ if ! step_done icecat; then
     # stops at 60.7.0). Generate one like upstream does: gnuzilla's makeicecat
     # (pinned tag) applies the IceCat changes to the Firefox ESR source.
     # A ready icecat-*.tar.bz2 in $SOURCES is used as-is instead.
-    ICECAT_TAG="v140.17.0-gnu1"   # gnuzilla commit d7ffa7cbb29e7047b491ebbf5e50549548d480cb
+    ICECAT_TAG="v140.17.0-gnu1"
+    ICECAT_COMMIT="d7ffa7cbb29e7047b491ebbf5e50549548d480cb"
     FF_ESR="140.17.0"
     FF_SHA256="4d6ed3b18b2069c55bab12d8ba95da6013ac0b036d8a031df8b9f39a25d05c33"  # = makeicecat's SOURCEBALL_CHECKSUM
     # Firefox 140's own build deps, which libre doesn't build (yet): check
@@ -3086,7 +3190,8 @@ if ! step_done icecat; then
       gz="$SOURCES/gnuzilla-${ICECAT_TAG}"
       rm -rf "$gz"
       if [[ -n "$ff" ]] && echo "${FF_SHA256}  $ff" | sha256sum -c --quiet - \
-         && git clone -q --depth=1 --branch "$ICECAT_TAG" https://https.git.savannah.gnu.org/git/gnuzilla.git "$gz"; then
+         && git clone -q --depth=1 --branch "$ICECAT_TAG" https://https.git.savannah.gnu.org/git/gnuzilla.git "$gz" \
+         && [[ "$(git -C "$gz" rev-parse HEAD)" == "$ICECAT_COMMIT" ]]; then
         # No gpg in libre: drop makeicecat's gpg env check and signature check
         # (the tarball is sha256-pinned above, and makeicecat re-checks it).
         # No python jsonschema either: its only use is validating the search
@@ -3105,7 +3210,7 @@ if ! step_done icecat; then
       fi
     fi
     if [[ -n "$a" ]]; then
-      bpkg "$a" bash -c "
+      bpkg --allow-unpinned "$a" bash -c "
         cat > .mozconfig << 'MOZ'
 ac_add_options --prefix=/usr
 ac_add_options --enable-application=browser
