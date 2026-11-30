@@ -149,9 +149,10 @@ if ! step_done disk && [[ -n "$LFS_DIR" ]]; then
     if mountpoint -q "$LFS_DIR"; then die "$LFS_DIR is a mount point — it must be a plain directory on /"; fi
   fi
 
-  [[ "$(findmnt -no FSTYPE /)" == ext4 ]] || die "The running root is not ext4 — directory mode needs an ext4 root"
-  root_mm=$(findmnt -no MAJ:MIN /)
+  [[ "$(findmnt -no FSTYPE / | tr -d "[:space:]")" == ext4 ]] || die "The running root is not ext4 — directory mode needs an ext4 root"
+  root_mm=$(findmnt -no MAJ:MIN / | tr -d '[:space:]')
   ROOT="/dev/$(basename "$(readlink -f "/sys/dev/block/$root_mm")")"
+  [[ -b "$ROOT" ]] || ROOT=$(readlink -f "$(findmnt -nvo SOURCE / | tr -d '[:space:]')")
   [[ -b "$ROOT" ]] || die "Could not find the block device of / (MAJ:MIN $root_mm)"
   [[ "$(lsblk -dno TYPE "$ROOT")" == part ]] || die "$ROOT (the root filesystem) is not a partition"
   root_partuuid=$(blkid -p -s PART_ENTRY_UUID -o value "$ROOT" 2>/dev/null || true)
