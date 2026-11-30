@@ -7,13 +7,13 @@
 # Links the editor/multiplexer configs that make sense on the phone:
 #   .zshrc                       -> ~/.zshrc                          (zsh config)
 #   init.lua                     -> ~/.config/nvim/init.lua           (Neovim)
-#   lua/                         -> ~/.config/nvim/lua                (:Fetch)
+#   lua/                         -> ~/.config/nvim/lua                (:Fetch, :Xwm)
 #   tmux.conf                    -> ~/.config/tmux/tmux.conf          (tmux 3.1+)
 #   suckless/screen/screenrc     -> ~/.screenrc                        (GNU Screen)
 #   suckless/vis/visrc.lua       -> ~/.config/vis/visrc.lua            (vis: Lua, no VimL)
 #   suckless/vis/themes/*.lua    -> $PREFIX/share/vis/themes/tokyonight.lua (Tokyo Night)
 #   suckless/vi/exrc             -> ~/.exrc                             (POSIX vi baseline)
-#   termux/colors.properties     -> ~/.termux/colors.properties         (Tokyo Night terminal)
+#   termux/colors.properties     -> ~/.termux/colors.properties         (Tokyo Night: Termux + st)
 set -u
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

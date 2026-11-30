@@ -341,11 +341,22 @@ normal Neovim without X never touches it.
 Termux (native, not proot), with the Termux:X11 app installed:
 
 ```sh
-pkg install x11-repo && pkg install termux-x11-nightly libx11 st
-termux-x11 :1 -xstartup "st -e nvim -c 'Xwm start'"
+pkg install x11-repo && pkg install termux-x11-nightly libx11 st ttf-jetbrains-mono ttf-nerd-fonts-symbols
+bash ~/legenddots/termux/dotfiles.sh   # links init.lua, lua/, .zshrc, ~/.termux/colors.properties
+termux-x11 :1 -xstartup "st -f 'JetBrains Mono:pixelsize=14:antialias=true:autohint=true' -e nvim -c 'Xwm start'"
 ```
 
-Then switch to the Termux:X11 app. On a desktop X session with no other
+Then switch to the Termux:X11 app.
+
+**st theming.** Termux's `st` is stock suckless st (no Xresources patch,
+`config.h` = upstream defaults asking for Liberation Mono, which Termux
+doesn't ship), so `xrdb` can't configure it. Instead: the font is passed with
+`st -f` (above, and on every st that `Alt+Shift+Return` opens; change it with
+`require("xwm").setup({ st_font = "JetBrains Mono:pixelsize=18" })`), and the
+Tokyo Night colours come from `~/.termux/colors.properties` as escape codes
+st understands (OSC 4/10/11/12): `.zshrc` sends them for every shell in st,
+and `:Xwm start` sends them to Neovim's own st. Same palette as the Termux
+app, one file. On a desktop X session with no other
 WM, `xterm -e nvim -c 'Xwm start'` from your `.xinitrc` does the same.
 
 Keys (modifier = `Alt`; Super with `require("xwm").setup({ mod = "Mod4" })`
@@ -354,7 +365,7 @@ window, including Neovim's own:
 
 | Key | Action |
 |-----|--------|
-| `Alt+Shift+Return` | new terminal (`$XWM_TERMINAL`, else st/aterm/xterm/…) |
+| `Alt+Shift+Return` | new terminal (`$XWM_TERMINAL`, else st with the font above, aterm, xterm, …) |
 | `Alt+d` | launcher (`$XWM_LAUNCHER`, else `dmenu_run`/`rofi`) |
 | `Alt+j` / `Alt+k` | focus next / previous window |
 | `Alt+Shift+j` / `Alt+Shift+k` | move window down / up the stack |

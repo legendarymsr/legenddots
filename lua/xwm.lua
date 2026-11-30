@@ -133,6 +133,12 @@ M.config = {
   workspaces = 9,
   terminal = nil,        -- nil = $XWM_TERMINAL or the first of st/aterm/xterm/...
   launcher = nil,        -- nil = $XWM_LAUNCHER or dmenu_run/rofi if installed
+  -- st has no runtime config file, so the font goes on its command line
+  -- (pkg install ttf-jetbrains-mono) and the colours are sent as escape
+  -- codes (see theme_terminal below and the st block in .zshrc).
+  st_font = "JetBrains Mono:pixelsize=14:antialias=true:autohint=true",
+  -- terminal palette for st; read from here, the same file Termux uses
+  palette_file = "~/.termux/colors.properties",
   colors = {             -- Tokyo Night
     focus = 0x7aa2f7,    -- blue
     normal = 0x3b4261,   -- muted
@@ -481,6 +487,7 @@ function A.terminal()
   local t = S.cfg.terminal or os.getenv("XWM_TERMINAL")
     or first_exe({ "st", "aterm", "xterm", "alacritty", "kitty", "lxterminal", "xfce4-terminal" })
   if not t then return notify("no X terminal found (pkg install st)", vim.log.levels.WARN) end
+  if t == "st" and S.cfg.st_font then t = "st -f " .. vim.fn.shellescape(S.cfg.st_font) end
   A.spawn(t)
 end
 
@@ -491,6 +498,40 @@ function A.launcher()
 end
 
 function A.quit() M.stop() end
+
+-- ── st palette ───────────────────────────────────────────────────────────────
+
+-- Tokyo Night, same values as termux/colors.properties (used if that's missing)
+local PALETTE = {
+  background = "#1a1b26", foreground = "#c0caf5", cursor = "#c0caf5",
+  "#15161e", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#a9b1d6",
+  "#414868", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#c0caf5",
+}
+
+local function palette(file)
+  local p = vim.deepcopy(PALETTE)
+  local f = file and io.open(vim.fn.expand(file), "r")
+  if not f then return p end
+  for line in f:lines() do
+    local k, v = line:match("^%s*([%w]+)%s*=%s*(#%x+)")
+    local n = k and tonumber(k:match("^color(%d+)$"))
+    if n and n < 16 then p[n + 1] = v elseif k and p[k] then p[k] = v end
+  end
+  f:close()
+  return p
+end
+
+-- Neovim's own st was started before any shell rc ran, so colour it from
+-- here: OSC 4 (palette), 10/11/12 (fg/bg/cursor) are what st understands.
+-- This is what fills st's border and the gaps around Neovim's grid.
+local function theme_terminal(file)
+  if not (os.getenv("TERM") or ""):match("^st") or not vim.api.nvim_ui_send then return end
+  local p = palette(file)
+  local out = {}
+  for i = 1, 16 do out[#out + 1] = ("\27]4;%d;%s\7"):format(i - 1, p[i]) end
+  out[#out + 1] = ("\27]10;%s\7\27]11;%s\7\27]12;%s\7"):format(p.foreground, p.background, p.cursor)
+  pcall(vim.api.nvim_ui_send, table.concat(out))
+end
 
 -- ── keys ─────────────────────────────────────────────────────────────────────
 
@@ -671,6 +712,7 @@ function M.start()
   X.XClearWindow(dpy, root)
   X.XDefineCursor(dpy, root, X.XCreateFontCursor(dpy, 68)) -- XC_left_ptr
   grab_keys()
+  vim.schedule(function() theme_terminal(cfg.palette_file) end)
 
   -- adopt windows that were already open (Neovim's own terminal, at least)
   local r, p = ffi.new("Window[1]"), ffi.new("Window[1]")

@@ -265,6 +265,22 @@ else
     alias nmap='sudo nmap'
 fi
 
+# st (Termux:X11 / :Xwm) — Termux's st is stock, with no Xresources support, so
+# give it the Termux Tokyo Night palette at runtime: OSC 4 sets colour N,
+# 10/11/12 set foreground/background/cursor. The font comes from `st -f`.
+if [[ $TERM == st* && -r ~/.termux/colors.properties ]]; then
+    while IFS='=' read -r _k _v; do
+        _v=${_v//[[:space:]]/}
+        case $_k in
+            color<0-15>) printf '\e]4;%s;%s\a' "${_k#color}" "$_v" ;;
+            foreground)  printf '\e]10;%s\a' "$_v" ;;
+            background)  printf '\e]11;%s\a' "$_v" ;;
+            cursor)      printf '\e]12;%s\a' "$_v" ;;
+        esac
+    done < ~/.termux/colors.properties
+    unset _k _v
+fi
+
 # =============================================================================
 # EDITORS — neovim + emacs, switchable
 # -----------------------------------------------------------------------------
