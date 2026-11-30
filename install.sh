@@ -110,6 +110,7 @@ mkdir -p "$HOME/Pictures/Screenshots"
 link "$REPO_DIR/.zshrc"              "$HOME/.zshrc"
 link "$REPO_DIR/alacritty.toml"      "$HOME/.config/alacritty/alacritty.toml"
 link "$REPO_DIR/init.lua"            "$HOME/.config/nvim/init.lua"
+link "$REPO_DIR/lua"                 "$HOME/.config/nvim/lua"
 link "$REPO_DIR/init.el"             "$HOME/.config/emacs/init.el"
 
 # ── Desktop symlinks ──────────────────────────────────────────────────────────

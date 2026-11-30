@@ -67,6 +67,7 @@ legenddots/
 ├── fetch.rs                   'fetch' — the manifesto spite binary, in Rust
 │
 ├── init.lua                   Neovim config (lazy.nvim; yazi.nvim file manager)
+├── lua/fetch.lua              :Fetch — Neovim sysinfo float
 ├── init.el                    Emacs config
 ├── alacritty.toml             Terminal (Tokyo Night, 95% opacity)
 ├── tmux.conf                  tmux (Tokyo Night, vi-mode, hjkl — mirrors nvim)
@@ -326,6 +327,7 @@ Install scripts symlink configs and back up any existing ones.
 ## Neovim
 
 Config lives in `init.lua` (lazy.nvim) and `modules/home/nixvim.nix` (NixVim declarative).
+`:Fetch` opens a fastfetch-style float with a config summary (`lua/fetch.lua`; `q` or `Esc` closes it).
 
 ### LSP
 

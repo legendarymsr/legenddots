@@ -392,3 +392,12 @@ vim.keymap.set("n", "<leader>bb", "<cmd>Telescope buffers<cr>", { desc = "List B
 -- Terminal Shortcuts
 vim.keymap.set("n", "<leader>t", ":vsplit | term<CR>i", { desc = "Open Terminal" })
 vim.keymap.set("t", "<Esc>", [[<C-\><C-n>]], { desc = "Escape Terminal Mode" })
+
+-- 7. FETCH (Neovim sysinfo)
+-- lua/ sits next to this file in the repo; follow the real path so :Fetch
+-- works when only init.lua is symlinked into ~/.config/nvim.
+local repo = vim.fn.fnamemodify(vim.fn.resolve(debug.getinfo(1, "S").source:sub(2)), ":h")
+if repo ~= "" and vim.fn.isdirectory(repo .. "/lua") == 1 then
+  vim.opt.rtp:prepend(repo)
+end
+require("fetch")

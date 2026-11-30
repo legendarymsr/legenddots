@@ -62,6 +62,7 @@ rm -rf ~/.config/nvim/*
 
 # Atomic Symlinking
 ln -sf "$(pwd)/init.lua" ~/.config/nvim/init.lua
+ln -sf "$(pwd)/lua" ~/.config/nvim/lua
 ln -sf "$(pwd)/.zshrc" ~/.zshrc
 ln -sf "$(pwd)/alacritty.toml" ~/.config/alacritty/alacritty.toml
 

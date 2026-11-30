@@ -9,6 +9,7 @@
 # chowned to the owner of that HOME.
 #
 #   init.lua              -> ~/.config/nvim/init.lua
+#   lua/                  -> ~/.config/nvim/lua
 #   tmux.conf             -> ~/.config/tmux/tmux.conf and ~/.tmux.conf
 #   foot/foot.ini         -> ~/.config/foot/foot.ini
 #   niri/fuzzel           -> ~/.config/fuzzel
@@ -50,6 +51,7 @@ link() {
 [ -d "$HOME/.config" ] || { mkdir -p "$HOME/.config" && own "$HOME/.config"; }
 
 link "$REPO/init.lua"          "$HOME/.config/nvim/init.lua"
+link "$REPO/lua"               "$HOME/.config/nvim/lua"
 link "$REPO/tmux.conf"         "$HOME/.config/tmux/tmux.conf"
 link "$REPO/tmux.conf"         "$HOME/.tmux.conf"
 link "$REPO/foot/foot.ini"     "$HOME/.config/foot/foot.ini"
