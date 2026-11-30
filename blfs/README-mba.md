@@ -2,7 +2,8 @@
 
 `blfs/setup-mba` installs LFS 12.4 (sysvinit) and a Niri + Wayland desktop next
 to an existing Gentoo install. It never changes the partition table and never
-formats the EFI System Partition. It only uses partitions you point it at.
+formats the EFI System Partition. It only uses partitions you point it at, or,
+with no free partition, a directory on the Gentoo root (see Directory mode).
 
 Hardware: early-2014 MacBook Air 6,2, 13", 1440x900, i5-4260U (Haswell), 8 GB,
 Intel Haswell-ULT graphics, BCM4360 wifi, Apple keyboard.
@@ -53,6 +54,7 @@ You create the partitions yourself, in free space, before running the script
 | Variable | Meaning |
 |--|--|
 | `LFS_PART` | empty partition for the LFS root, 40 GiB or more |
+| `LFS_DIR` | instead of `LFS_PART`: a directory on the Gentoo root (see Directory mode) |
 | `LFS_ESP` | the existing EFI System Partition (shared with Gentoo) |
 | `LFS_SWAP` | optional swap partition; default is a 4 GiB swapfile |
 | `LFS_CONFIRM_FORMAT` | partitions that already hold a filesystem and may be erased |
@@ -63,6 +65,43 @@ Safety checks: the script refuses whole disks, mounted partitions, active swap,
 the running root partition, an ESP that is not type EFI System/FAT, and any
 partition that already has a filesystem unless it is an ext4 labelled `LFS` or
 listed in `LFS_CONFIRM_FORMAT`.
+
+## Directory mode (no free partition)
+
+If the disk has no free space (for example sda1 ESP, sda2 swap, sda3 Gentoo
+root), set `LFS_DIR` instead of `LFS_PART`. No live USB, no second drive, no
+repartitioning, nothing formatted:
+
+```
+doas env LFS_DIR=/lfs LFS_ESP=/dev/sda1 bash ~/legenddots/blfs/setup-mba
+```
+
+How it works
+- LFS is built inside `/lfs` on the running Gentoo root (bind-mounted on
+  `/mnt/lfs` during the build).
+- The LFS kernel gets a small initramfs built into it (bash, mount, blkid and
+  switch_root copied from the new LFS system). At boot it mounts the Gentoo root
+  partition by PARTUUID, bind-mounts `/lfs` as the new `/` and starts LFS's init.
+- Kernel command line: `root=PARTUUID=<Gentoo root> lfs_subdir=/lfs ro ...`. The
+  rEFInd entry is the same "LFS 12.4" stanza; no separate initrd file is needed.
+- The LFS fstab has no `/` line (so `mount -a` never mounts the whole partition
+  over it) and the ESP by UUID as usual. Swap defaults to a 4 GiB `/swapfile`
+  inside LFS (`/lfs/swapfile` from Gentoo). `LFS_SWAP=/dev/sda2` may point at
+  Gentoo's active swap: it is only listed in the LFS fstab, never formatted, and
+  left on when the script ends.
+
+Checks: `LFS_DIR` must be a new or empty top-level directory (not `/` or a
+system directory, not a symlink or mount point), or one this script created
+(`.lfs-dir` marker). The root must be ext4 on a GPT partition with at least
+40 GiB free (`LFS_ALLOW_SMALL=yes` overrides the space check).
+
+Things to know
+- LFS and Gentoo share free space; LFS grows to about 40 GiB.
+- Deleting `/lfs` from Gentoo deletes LFS. Keep it out of cleanup jobs and
+  backups that should not include it, and out of `updatedb` (add `/lfs` to
+  `PRUNEPATHS` in `/etc/updatedb.conf`).
+- Gentoo fscks the shared filesystem; LFS does not.
+- From LFS, Gentoo's files are not visible.
 
 ## Run
 

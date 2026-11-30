@@ -7,10 +7,17 @@
 #
 # Run on the Gentoo host, as root:
 #   LFS_PART=/dev/sda5 LFS_ESP=/dev/sda1 bash ~/legenddots/blfs/setup-mba
+# or, with no free partition, inside a directory on the Gentoo root:
+#   LFS_DIR=/lfs LFS_ESP=/dev/sda1 bash ~/legenddots/blfs/setup-mba
 #
 #   LFS_PART            free/empty partition for the LFS root (>= 40 GiB)
+#   LFS_DIR             instead of LFS_PART: top-level directory on the running
+#                       ext4 root (>= 40 GiB free). LFS boots from it through
+#                       an initramfs built into the LFS kernel
 #   LFS_ESP             the existing EFI System Partition (never formatted)
-#   LFS_SWAP            optional swap partition (default: 4 GiB /swapfile)
+#   LFS_SWAP            optional swap partition (default: 4 GiB /swapfile).
+#                       With LFS_DIR it may be the host's active swap; it is
+#                       then only listed in the LFS fstab, never formatted
 #   LFS_CONFIRM_FORMAT  partition(s) that already hold a filesystem and may be
 #                       reformatted (space separated, must match exactly)
 #   LFS_DESKTOP=no      stop after the LFS base system (skip the desktop)
@@ -58,6 +65,7 @@ if [[ "$LFS_DONE" == false ]]; then
 LFS_TGT="x86_64-lfs-linux-gnu"
 MAKEFLAGS="${MAKEFLAGS:--j3}"
 LFS_PART="${LFS_PART:-}"
+LFS_DIR="${LFS_DIR:-}"
 LFS_ESP="${LFS_ESP:-}"
 LFS_SWAP="${LFS_SWAP:-}"
 LFS_CONFIRM_FORMAT="${LFS_CONFIRM_FORMAT:-}"
@@ -120,11 +128,89 @@ awk --version 2>&1 | grep -q "GNU Awk" || die "gawk (GNU Awk) required — not m
 [[ -r /etc/resolv.conf ]] || die "/etc/resolv.conf missing on the host"
 info "Host OK"
 
+# ── Directory mode: LFS inside a directory on the running root ──────────────
+if ! step_done disk && [[ -n "$LFS_DIR" ]]; then
+  header "Checking LFS directory"
+  [[ -z "$LFS_PART" ]] || die "Set LFS_PART or LFS_DIR, not both"
+  [[ -n "$LFS_ESP" ]] || die "Usage: LFS_DIR=/lfs LFS_ESP=/dev/sdXM [LFS_SWAP=/dev/sdXK] bash $0"
+  [[ "$LFS_DIR" =~ ^/[A-Za-z0-9._-]+/?$ ]] \
+    || die "LFS_DIR must be a single top-level directory such as /lfs (got '$LFS_DIR')"
+  LFS_DIR="${LFS_DIR%/}"
+  case "$LFS_DIR" in
+    /|/.|/..|/bin|/boot|/dev|/efi|/etc|/home|/lib|/lib32|/lib64|/media|/mnt|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var)
+      die "$LFS_DIR is a system directory — pick a new one such as /lfs" ;;
+  esac
+  [[ ! -L "$LFS_DIR" ]] || die "$LFS_DIR is a symlink"
+  if [[ -e "$LFS_DIR" ]]; then
+    [[ -d "$LFS_DIR" ]] || die "$LFS_DIR exists and is not a directory"
+    if [[ ! -e "$LFS_DIR/.lfs-dir" && -n "$(ls -A "$LFS_DIR")" ]]; then
+      die "$LFS_DIR exists and is not empty (and was not created by this script)"
+    fi
+    if mountpoint -q "$LFS_DIR"; then die "$LFS_DIR is a mount point — it must be a plain directory on /"; fi
+  fi
+
+  [[ "$(findmnt -no FSTYPE /)" == ext4 ]] || die "The running root is not ext4 — directory mode needs an ext4 root"
+  root_mm=$(findmnt -no MAJ:MIN /)
+  ROOT="/dev/$(basename "$(readlink -f "/sys/dev/block/$root_mm")")"
+  [[ -b "$ROOT" ]] || die "Could not find the block device of / (MAJ:MIN $root_mm)"
+  [[ "$(lsblk -dno TYPE "$ROOT")" == part ]] || die "$ROOT (the root filesystem) is not a partition"
+  root_partuuid=$(blkid -p -s PART_ENTRY_UUID -o value "$ROOT" 2>/dev/null || true)
+  [[ -n "$root_partuuid" ]] || die "$ROOT has no partition UUID (needs a GPT disk)"
+  [[ "$(blkid -p -s TYPE -o value "$ROOT" 2>/dev/null || true)" == ext4 ]] || die "$ROOT is not ext4"
+
+  avail=$(df -B1 --output=avail / | tail -1 | tr -d ' ')
+  if [[ ! -e "$LFS_DIR/.lfs-dir" ]] && (( avail < 40 * 1024 * 1024 * 1024 )) && [[ "${LFS_ALLOW_SMALL:-no}" != yes ]]; then
+    die "Only $(( avail / 1024 / 1024 / 1024 )) GiB free on / (LLVM + Rust + kernel need ~35 GiB). Set LFS_ALLOW_SMALL=yes to override"
+  fi
+
+  EFI=$(readlink -f "$LFS_ESP")
+  [[ -b "$EFI" && "$(lsblk -dno TYPE "$EFI")" == part ]] || die "$LFS_ESP is not a partition"
+  esp_type=$(blkid -p -s PART_ENTRY_TYPE -o value "$EFI" 2>/dev/null || true)
+  [[ "${esp_type,,}" == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" ]] \
+    || die "$EFI is not an EFI System Partition (type GUID $esp_type)"
+  [[ "$(blkid -p -s TYPE -o value "$EFI" 2>/dev/null || true)" == vfat ]] \
+    || die "$EFI is not FAT — refusing to use it as the ESP"
+  [[ "$EFI" != "$ROOT" ]] || die "LFS_ESP is the root partition"
+
+  SWAP=""
+  if [[ -n "$LFS_SWAP" ]]; then
+    SWAP=$(readlink -f "$LFS_SWAP")
+    [[ -b "$SWAP" && "$(lsblk -dno TYPE "$SWAP")" == part ]] || die "$LFS_SWAP is not a partition"
+    [[ "$SWAP" != "$ROOT" && "$SWAP" != "$EFI" ]] || die "LFS_SWAP must differ from the root and the ESP"
+    [[ "$(blkid -p -s TYPE -o value "$SWAP" 2>/dev/null || true)" == swap ]] \
+      || die "$SWAP is not a swap partition (directory mode never formats anything)"
+    if findmnt -rn -S "$SWAP" >/dev/null 2>&1; then die "$SWAP is mounted"; fi
+  fi
+
+  echo
+  echo "  LFS root : $LFS_DIR on $ROOT (PARTUUID $root_partuuid), $(( avail / 1024 / 1024 / 1024 )) GiB free, nothing formatted"
+  echo "  Boot     : LFS kernel with a built-in initramfs, root=PARTUUID=$root_partuuid lfs_subdir=$LFS_DIR"
+  echo "  ESP      : $EFI  (shared with Gentoo, not formatted)"
+  echo "  Swap     : ${SWAP:-/swapfile 4 GiB inside LFS ($LFS_DIR/swapfile)}"
+  warn "Nothing is formatted and the partition table is not changed. Ctrl-C to abort. Sleeping 8s..."
+  sleep 8
+
+  mkdir -p "$LFS_DIR"
+  chmod 755 "$LFS_DIR"
+  touch "$LFS_DIR/.lfs-dir"
+  LFS_DISK="/dev/$(lsblk -no PKNAME "$ROOT" | head -1)"
+  cat > /var/log/lfs-parts.env << EOF
+MODE=dir
+LFS_DIR=$LFS_DIR
+LFS_DISK=$LFS_DISK
+EFI=$EFI
+SWAP=$SWAP
+ROOT=$ROOT
+EOF
+  mark_step disk
+fi
+
 # ── Partitions (existing only — the partition table is never modified) ───────
 if ! step_done disk; then
   header "Checking partitions"
   if [[ -z "$LFS_PART" || -z "$LFS_ESP" ]]; then
     lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,PARTTYPENAME,MOUNTPOINTS >&2
+    warn "No free partition? Use LFS_DIR=/lfs instead of LFS_PART (see README-mba.md)"
     die "Usage: LFS_PART=/dev/sdXN LFS_ESP=/dev/sdXM [LFS_SWAP=/dev/sdXK] bash $0"
   fi
 
@@ -203,8 +289,14 @@ EOF
 fi
 
 source /var/log/lfs-parts.env
+MODE="${MODE:-part}"
 mkdir -p "$LFS"
-mountpoint -q "$LFS" || mount "$ROOT" "$LFS"
+if [[ "$MODE" == dir ]]; then
+  [[ -f "$LFS_DIR/.lfs-dir" ]] || die "$LFS_DIR/.lfs-dir missing — is $LFS_DIR still the LFS directory?"
+  mountpoint -q "$LFS" || mount --bind "$LFS_DIR" "$LFS"
+else
+  mountpoint -q "$LFS" || mount "$ROOT" "$LFS"
+fi
 mkdir -p "$LFS/boot/efi"
 mountpoint -q "$LFS/boot/efi" || mount "$EFI" "$LFS/boot/efi"
 if [[ -n "${SWAP:-}" ]] && ! grep -q "^$(readlink -f "$SWAP")[[:space:]]" /proc/swaps; then swapon "$SWAP" || warn "swapon $SWAP failed (already active?) — continuing"; fi
@@ -1129,7 +1221,13 @@ if ! stepdone sysconfig; then
   ROOT_UUID=$(blkid -s UUID -o value "$ROOT") || { echo "blkid failed for $ROOT"; exit 1; }
   EFI_UUID=$(blkid -s UUID -o value "$EFI")   || { echo "blkid failed for $EFI"; exit 1; }
   {
-    echo "UUID=$ROOT_UUID  /          ext4   defaults,noatime       0 1"
+    if [ "${LFS_MODE:-part}" = dir ]; then
+      echo "# / is ${LFS_SUBDIR} on the Gentoo root (UUID=$ROOT_UUID), bind-mounted by"
+      echo "# the initramfs built into the kernel. No / line: mount -a must not mount"
+      echo "# the whole partition over it, and Gentoo fscks that filesystem itself."
+    else
+      echo "UUID=$ROOT_UUID  /          ext4   defaults,noatime       0 1"
+    fi
     echo "UUID=$EFI_UUID   /boot/efi  vfat   umask=0077             0 2"
     if [ -n "${SWAP:-}" ]; then
       SWAP_UUID=$(blkid -s UUID -o value "$SWAP") || { echo "blkid failed for $SWAP"; exit 1; }
@@ -1246,11 +1344,100 @@ if ! stepdone kernel; then
     -e CONFIG_ZSWAP -e CONFIG_ZSWAP_DEFAULT_ON \
     -d CONFIG_BRCMSMAC -d CONFIG_BRCMFMAC -d CONFIG_B43 -d CONFIG_B43LEGACY \
     -d CONFIG_SSB -d CONFIG_BCMA -d CONFIG_INTEL_MEI -d CONFIG_INTEL_MEI_ME
+  if [ "${LFS_MODE:-part}" = dir ]; then
+    echo "==> initramfs for directory mode (${LFS_SUBDIR})"
+    IRD=/usr/src/lfs-initramfs
+    rm -rf "$IRD"
+    mkdir -p "$IRD"
+    cat > "$IRD/init" << 'EOF2'
+#!/bin/bash
+export PATH=/usr/bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+
+root="" subdir="" init=/sbin/init
+read -r cmdline < /proc/cmdline
+for a in $cmdline; do
+  case "$a" in
+    root=*)       root="${a#root=}" ;;
+    lfs_subdir=*) subdir="${a#lfs_subdir=}" ;;
+    init=*)       init="${a#init=}" ;;
+  esac
+done
+unset lfs_subdir
+
+rescue() {
+  echo "lfs initramfs: $*"
+  echo "Shell for repairs. To continue by hand: mount the partition on /host,"
+  echo "mount --bind /host$subdir /newroot, then exec switch_root /newroot $init"
+  exec bash
+}
+
+if [ -z "$root" ] || [ -z "$subdir" ]; then rescue "root= or lfs_subdir= missing from the kernel command line"; fi
+want="${root#PARTUUID=}"
+want="${want,,}"
+dev=""
+for ((i = 0; i < 100; i++)); do
+  case "$root" in
+    PARTUUID=*)
+      for b in /sys/class/block/*; do
+        [ -e "$b/partition" ] || continue
+        d="/dev/${b##*/}"
+        u=$(blkid -p -s PART_ENTRY_UUID -o value "$d" 2>/dev/null) || continue
+        if [ "${u,,}" = "$want" ]; then dev="$d"; break; fi
+      done ;;
+    /dev/*)
+      if [ -b "$root" ]; then dev="$root"; fi ;;
+  esac
+  [ -n "$dev" ] && break
+  sleep 0.1
+done
+[ -n "$dev" ] || rescue "no partition found for $root"
+
+mount -t ext4 -o ro "$dev" /host || rescue "mounting $dev failed"
+[ -e "/host$subdir$init" ] || [ -L "/host$subdir$init" ] \
+  || { umount /host; rescue "$subdir$init not found on $dev"; }
+mount --bind "/host$subdir" /newroot || rescue "bind mount of $subdir failed"
+umount /host
+exec switch_root /newroot "$init"
+EOF2
+    {
+      echo "dir /dev 755 0 0"
+      echo "nod /dev/console 600 0 0 c 5 1"
+      echo "nod /dev/null 666 0 0 c 1 3"
+      for d in /proc /sys /run /usr /usr/bin /usr/lib /host /newroot; do echo "dir $d 755 0 0"; done
+      echo "slink /bin usr/bin 777 0 0"
+      echo "slink /sbin usr/bin 777 0 0"
+      echo "slink /usr/sbin bin 777 0 0"
+      echo "slink /lib usr/lib 777 0 0"
+      echo "slink /lib64 usr/lib 777 0 0"
+      echo "file /init $IRD/init 755 0 0"
+      declare -A seen=()
+      for b in bash mount umount switch_root blkid sleep; do
+        p=$(command -v "$b") || { echo "initramfs: $b not found" >&2; exit 1; }
+        echo "file /usr/bin/$b $(readlink -f "$p") 755 0 0"
+        for l in $(ldd "$p" | awk '$2 == "=>" && $3 ~ /^\// {print $3} $1 ~ /^\// {print $1}'); do
+          n=${l##*/}
+          [ -n "${seen[$n]:-}" ] && continue
+          seen[$n]=1
+          echo "file /usr/lib/$n $(readlink -f "$l") 755 0 0"
+        done
+      done
+    } > "$IRD/list"
+    grep -q '^file /usr/lib/ld-linux-x86-64.so.2 ' "$IRD/list" || { echo "initramfs: dynamic loader missing from the list"; exit 1; }
+    ./scripts/config -e CONFIG_BLK_DEV_INITRD -e CONFIG_DEVTMPFS \
+      --set-str CONFIG_INITRAMFS_SOURCE "$IRD/list"
+  fi
   make olddefconfig
   for s in DRM_I915 SATA_AHCI MOUSE_BCM5974 SENSORS_APPLESMC HID_APPLE EFI_STUB \
            CFG80211 LIB80211 SND_HDA_CODEC_CIRRUS BT_HCIBTUSB DEVTMPFS_MOUNT; do
     grep -Eq "^CONFIG_${s}=(y|m)" .config || { echo "kernel config: CONFIG_${s} was dropped by olddefconfig"; exit 1; }
   done
+  if [ "${LFS_MODE:-part}" = dir ]; then
+    grep -q '^CONFIG_BLK_DEV_INITRD=y' .config && grep -q '^CONFIG_INITRAMFS_SOURCE="/' .config \
+      || { echo "kernel config: built-in initramfs was not enabled"; exit 1; }
+  fi
   make KCFLAGS='-march=haswell -O2 -pipe'
   make modules_install
   cp -v arch/x86/boot/bzImage /boot/vmlinuz-$KVER-lfs
@@ -1259,7 +1446,11 @@ if ! stepdone kernel; then
 
   ROOT_PARTUUID=$(blkid -s PARTUUID -o value "$ROOT")
   [ -n "$ROOT_PARTUUID" ] || { echo "no PARTUUID for $ROOT (needs a GPT partition)"; exit 1; }
-  echo "root=PARTUUID=$ROOT_PARTUUID ro quiet hid_apple.fnmode=2" > /etc/lfs-cmdline
+  if [ "${LFS_MODE:-part}" = dir ]; then
+    echo "root=PARTUUID=$ROOT_PARTUUID lfs_subdir=$LFS_SUBDIR ro quiet hid_apple.fnmode=2" > /etc/lfs-cmdline
+  else
+    echo "root=PARTUUID=$ROOT_PARTUUID ro quiet hid_apple.fnmode=2" > /etc/lfs-cmdline
+  fi
 
   install -m755 -d /etc/modprobe.d
   cat > /etc/modprobe.d/broadcom-sta.conf << 'EOF2'
@@ -1444,6 +1635,7 @@ if ! step_done chroot_build; then
     PATH=/usr/sbin:/usr/bin:/sbin:/bin \
     MAKEFLAGS="$MAKEFLAGS" \
     ROOT="$ROOT" EFI="$EFI" SWAP="$SWAP" \
+    LFS_MODE="$MODE" LFS_SUBDIR="${LFS_DIR:-}" \
     LFS_WIFI_SSID="${LFS_WIFI_SSID:-}" LFS_WIFI_PSK="${LFS_WIFI_PSK:-}" \
     /bin/bash /tmp/lfs-chroot.sh
   mark_step chroot_build
@@ -1507,7 +1699,7 @@ header "Unmounting $LFS"
 umount -R "$LFS/dev" "$LFS/proc" "$LFS/sys" "$LFS/run" 2>/dev/null || true
 umount "$LFS/boot/efi" 2>/dev/null || true
 umount "$LFS"          2>/dev/null || true
-[[ -n "${SWAP:-}" ]] && { swapoff "$SWAP" 2>/dev/null || true; }
+if [[ -n "${SWAP:-}" && "${MODE:-part}" != dir ]]; then swapoff "$SWAP" 2>/dev/null || true; fi
 
 echo -e "\n${GREEN}── LFS install finished ──${NC}"
 echo "1. Reboot and pick \"LFS 12.4\" in rEFInd (Gentoo entries are untouched)."
