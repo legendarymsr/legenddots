@@ -832,7 +832,7 @@ if [[ "$REBUILD_KERNEL" == "true" ]]; then
     # regulatory.db (5 GHz WiFi needs a real regdomain, not world/00).
     ./scripts/config -d CONFIG_INTEL_MEI -d CONFIG_INTEL_MEI_ME -d CONFIG_INTEL_MEI_TXE \
                      -d CONFIG_INTEL_MEI_HDCP -d CONFIG_INTEL_MEI_PXP
-    ./scripts/config -e CONFIG_SND_HDA_CODEC_CIRRUS -e CONFIG_HID_APPLE -e CONFIG_BT_HCIBTUSB \
+    ./scripts/config -e CONFIG_SND_HDA_CODEC_CIRRUS -e CONFIG_HID_APPLE -e CONFIG_BT -e CONFIG_BT_BREDR -e CONFIG_BT_HCIBTUSB -e CONFIG_BT_HCIBTUSB_BCM -e CONFIG_RFKILL \
                      -e CONFIG_X86_INTEL_PSTATE -e CONFIG_THUNDERBOLT \
                      -e CONFIG_USB_XHCI_HCD -e CONFIG_USB_EHCI_HCD
     ./scripts/config -m CONFIG_CFG80211 -e CONFIG_CFG80211_WEXT \

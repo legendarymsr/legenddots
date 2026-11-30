@@ -433,7 +433,7 @@ if ! step_done kernel; then
   ./scripts/config -e CONFIG_SND_HDA_CODEC_CIRRUS
   ./scripts/config -e CONFIG_HID_APPLE
   ./scripts/config -m CONFIG_MOUSE_BCM5974
-  ./scripts/config -e CONFIG_BT_HCIBTUSB
+  ./scripts/config -e CONFIG_BT -e CONFIG_BT_BREDR -e CONFIG_BT_HCIBTUSB -e CONFIG_BT_HCIBTUSB_BCM -e CONFIG_RFKILL
   ./scripts/config -e CONFIG_SATA_AHCI
   ./scripts/config -e CONFIG_X86_INTEL_PSTATE
   ./scripts/config -e CONFIG_THUNDERBOLT
