@@ -124,28 +124,176 @@ local function colorscheme()
   return "n/a"
 end
 
-local function lsp_clients()
+local MASON_TO_LSP = {
+  ["lua-language-server"] = "lua_ls",
+  ["bash-language-server"] = "bashls",
+  ["rust-analyzer"] = "rust_analyzer",
+  ["typescript-language-server"] = "ts_ls",
+  ["dockerfile-language-server"] = "dockerls",
+  ["yaml-language-server"] = "yamlls",
+  ["vim-language-server"] = "vimls",
+  ["css-lsp"] = "cssls",
+  ["html-lsp"] = "html",
+  ["json-lsp"] = "jsonls",
+  ["emmet-ls"] = "emmet_ls",
+  ["tailwindcss-language-server"] = "tailwindcss",
+  ["vue-language-server"] = "vue_ls",
+}
+
+local function lsp_add(set, name)
+  if type(name) ~= "string" then
+    return
+  end
+  name = name:match("^%s*(.-)%s*$")
+  if name == "" or name == "*" then
+    return
+  end
+  set[name] = true
+end
+
+local function mason_lsp_name(pkg_name, pkg)
+  if pkg then
+    local spec = pkg.spec or pkg
+    local neovim = spec.neovim or (spec.metadata and spec.metadata.neovim)
+    if type(neovim) == "table" and type(neovim.lspconfig) == "string" then
+      return neovim.lspconfig
+    end
+  end
+  return MASON_TO_LSP[pkg_name] or pkg_name
+end
+
+local function mason_is_lsp(pkg)
+  if not pkg then
+    return false
+  end
+  local spec = pkg.spec or pkg
+  local cats = spec.categories or spec.category
+  if type(cats) == "string" then
+    cats = { cats }
+  end
+  if type(cats) == "table" then
+    for _, c in ipairs(cats) do
+      if type(c) == "string" and c:lower() == "lsp" then
+        return true
+      end
+    end
+    return false
+  end
+  -- no category metadata: keep known language-server packages
+  local name = pkg.name or ""
+  return MASON_TO_LSP[name] ~= nil or name:find("language-server", 1, true) ~= nil
+end
+
+-- Configured/enabled servers, de-duplicated across Neovim 0.11+ enable/config,
+-- lspconfig setups, and Mason-installed language servers.
+local function configured_servers()
+  local set = {}
+
+  if vim.lsp and vim.lsp._enabled_configs then
+    local ok, cfgs = pcall(function() return vim.lsp._enabled_configs end)
+    if ok and type(cfgs) == "table" then
+      for name, _ in pairs(cfgs) do
+        lsp_add(set, name)
+      end
+    end
+  end
+
+  if vim.lsp and type(vim.lsp.is_enabled) == "function" then
+    local files = vim.api.nvim_get_runtime_file("lsp/*.lua", true)
+    for _, f in ipairs(files) do
+      local name = f:match("lsp[/\\]([^/\\]+)%.lua$")
+      if name then
+        local en = false
+        local ok, result = pcall(vim.lsp.is_enabled, name)
+        if ok then
+          en = result and true or false
+        end
+        if en then
+          lsp_add(set, name)
+        end
+      end
+    end
+  end
+
+  if vim.lsp and type(vim.lsp.config) == "table" then
+    local cfgs = rawget(vim.lsp.config, "_configs")
+    if type(cfgs) == "table" then
+      for name, _ in pairs(cfgs) do
+        lsp_add(set, name)
+      end
+    end
+  end
+
+  do
+    local ok, configs = pcall(require, "lspconfig.configs")
+    if ok and type(configs) == "table" then
+      for name, cfg in pairs(configs) do
+        if type(cfg) == "table" and cfg.manager then
+          lsp_add(set, name)
+        end
+      end
+    end
+  end
+
+  do
+    local ok, mr = pcall(require, "mason-registry")
+    if ok and mr.get_installed_package_names then
+      local pok, names = pcall(mr.get_installed_package_names)
+      if pok and type(names) == "table" then
+        for _, pkg_name in ipairs(names) do
+          local pkg
+          pcall(function() pkg = mr.get_package(pkg_name) end)
+          if mason_is_lsp(pkg) or MASON_TO_LSP[pkg_name] then
+            lsp_add(set, mason_lsp_name(pkg_name, pkg))
+          end
+        end
+      end
+    end
+  end
+
+  return set
+end
+
+local function attached_lsp_names()
   local ok, list
   if vim.lsp.get_clients then
     ok, list = pcall(vim.lsp.get_clients, { bufnr = 0 })
   elseif vim.lsp.get_active_clients then
     ok, list = pcall(vim.lsp.get_active_clients, { bufnr = 0 })
   end
-  if not ok or type(list) ~= "table" or #list == 0 then
-    return "none"
+  if not ok or type(list) ~= "table" then
+    return {}
   end
   local names, seen = {}, {}
   for _, c in ipairs(list) do
-    local name = c.name or c.id and tostring(c.id)
+    local name = c.name or (c.id and tostring(c.id))
     if name and not seen[name] then
       seen[name] = true
       table.insert(names, name)
     end
   end
-  if #names == 0 then
-    return "none"
+  return names
+end
+
+local function lsp_clients()
+  local set = configured_servers()
+  local total = 0
+  for _ in pairs(set) do
+    total = total + 1
   end
-  return table.concat(names, ", ")
+  local attached = attached_lsp_names()
+
+  if #attached > 0 and total > 0 then
+    return table.concat(attached, ", ") .. " (" .. total .. " total)"
+  elseif #attached > 0 then
+    return table.concat(attached, ", ")
+  elseif total == 0 then
+    return "none"
+  elseif total == 1 then
+    return "1 server"
+  else
+    return total .. " servers"
+  end
 end
 
 local function ts_parsers()
