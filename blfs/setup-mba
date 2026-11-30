@@ -534,7 +534,7 @@ if ! stepdone gcc_p1; then
     make \$MAKEFLAGS && make install
     cd ..
     cat gcc/limitx.h gcc/glimits.h gcc/limity.h > \
-      \$(\$LFS_TGT-gcc -print-libgcc-file-name | sed 's/libgcc/limits/')
+      \$(dirname \$(\$LFS_TGT-gcc -print-libgcc-file-name))/include/limits.h
   "
   mark gcc_p1
 fi
