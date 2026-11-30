@@ -31,6 +31,9 @@ local function hl_setup()
   vim.api.nvim_set_hl(0, "FetchSep",    { fg = C.sep, bg = C.bg })
   vim.api.nvim_set_hl(0, "FetchBorder", { fg = C.border, bg = C.bg })
   vim.api.nvim_set_hl(0, "FetchNormal", { fg = C.value, bg = C.bg })
+  vim.api.nvim_set_hl(0, "FetchHint", { fg = C.sep, bg = C.bg })
+  vim.api.nvim_set_hl(0, "FetchAttached", { fg = C.title, bg = C.bg })
+  vim.api.nvim_set_hl(0, "FetchCursor", { bg = "#292e42", fg = C.value })
 end
 
 local function tilde(path)
@@ -379,6 +382,15 @@ local function keymap_count()
   return n
 end
 
+local function configured_server_list()
+  local list = {}
+  for name in pairs(configured_servers()) do
+    table.insert(list, name)
+  end
+  table.sort(list)
+  return list
+end
+
 local function collect()
   local plugins, stats = plugin_info()
 
@@ -397,35 +409,57 @@ local function collect()
   table.insert(rows, { "lua",     lua_modules() .. " modules" })
   table.insert(rows, { "os",      os_name() })
   table.insert(rows, { "keymaps", tostring(keymap_count()) })
-  return rows
+
+  local attached = {}
+  for _, name in ipairs(attached_lsp_names()) do
+    attached[name] = true
+  end
+
+  return {
+    title = user_host(),
+    rows = rows,
+    servers = configured_server_list(),
+    attached = attached,
+    expanded = false,
+    lsp_line = nil,
+    lsp_col = nil,
+  }
 end
+
+local view
 
 local function close()
   if win and vim.api.nvim_win_is_valid(win) then
     vim.api.nvim_win_close(win, true)
   end
-  win, buf = nil, nil
+  win, buf, view = nil, nil, nil
 end
 
-function M.show()
-  if win and vim.api.nvim_win_is_valid(win) then
-    close()
+local function render()
+  if not view or not buf or not vim.api.nvim_buf_is_valid(buf) then
     return
   end
 
-  hl_setup()
-
-  local title = user_host()
-  local rows = collect()
+  local title = view.title
+  local rows = view.rows
   local key_w = 0
   for _, r in ipairs(rows) do
     key_w = math.max(key_w, vim.fn.strdisplaywidth(r[1]))
   end
 
-  local info = { title, string.rep("-", #title) }
+  -- Display items: title, separator, data rows, and optional expanded LSP names.
+  local items = { { kind = "title", text = title }, { kind = "sep", text = string.rep("-", #title) } }
   for _, r in ipairs(rows) do
-    local pad = string.rep(" ", key_w - vim.fn.strdisplaywidth(r[1]))
-    table.insert(info, r[1] .. pad .. "  " .. r[2])
+    local hint = ""
+    if r[1] == "lsp" and #view.servers > 0 then
+      hint = view.expanded and " ▾" or " ▸"
+    end
+    table.insert(items, { kind = "row", key = r[1], value = r[2], hint = hint })
+    if r[1] == "lsp" and view.expanded then
+      for _, name in ipairs(view.servers) do
+        table.insert(items, { kind = "lsp_item", name = name, attached = view.attached[name] == true })
+      end
+    end
   end
 
   local logo_w = 0
@@ -433,20 +467,35 @@ function M.show()
     logo_w = math.max(logo_w, vim.fn.strdisplaywidth(line))
   end
 
-  local height = math.max(#LOGO, #info)
+  local height = math.max(#LOGO, #items)
   local logo_top = math.floor((height - #LOGO) / 2)
-  local info_top = math.floor((height - #info) / 2)
+  local info_top = math.floor((height - #items) / 2)
   local gap = "   "
 
   local lines = {}
   local marks = {} -- {row, col, end_col, hl}  (0-indexed row, byte cols)
+  view.lsp_line, view.lsp_col = nil, nil
 
   for i = 1, height do
     local lidx = i - logo_top
     local iidx = i - info_top
     local left = (lidx >= 1 and lidx <= #LOGO) and LOGO[lidx] or ""
     local left_pad = left .. string.rep(" ", logo_w - vim.fn.strdisplaywidth(left))
-    local right = (iidx >= 1 and iidx <= #info) and info[iidx] or ""
+    local item = (iidx >= 1 and iidx <= #items) and items[iidx] or nil
+
+    local right = ""
+    if item then
+      if item.kind == "title" or item.kind == "sep" then
+        right = item.text
+      elseif item.kind == "row" then
+        local pad = string.rep(" ", key_w - vim.fn.strdisplaywidth(item.key))
+        right = item.key .. pad .. "  " .. item.value .. (item.hint or "")
+      elseif item.kind == "lsp_item" then
+        local mark = item.attached and "● " or "  "
+        right = string.rep(" ", key_w) .. "  " .. mark .. item.name
+      end
+    end
+
     local line = " " .. left_pad .. gap .. right .. " "
     table.insert(lines, line)
 
@@ -455,28 +504,31 @@ function M.show()
     if lidx >= 1 and lidx <= #LOGO then
       table.insert(marks, { row, left_col, left_col + #LOGO[lidx], "FetchLogo" })
     end
-    if iidx >= 1 and iidx <= #info then
+    if item then
       local right_col = 1 + #left_pad + #gap
-      if iidx == 1 then
+      if item.kind == "title" then
         table.insert(marks, { row, right_col, right_col + #title, "FetchTitle" })
-      elseif iidx == 2 then
-        table.insert(marks, { row, right_col, right_col + #title, "FetchSep" })
-      else
-        local key = rows[iidx - 2][1]
-        local val = rows[iidx - 2][2]
-        local key_end = right_col + #key
+      elseif item.kind == "sep" then
+        table.insert(marks, { row, right_col, right_col + #item.text, "FetchSep" })
+      elseif item.kind == "row" then
+        local key_end = right_col + #item.key
         table.insert(marks, { row, right_col, key_end, "FetchKey" })
         local val_col = right_col + key_w + 2
-        table.insert(marks, { row, val_col, val_col + #val, "FetchValue" })
+        table.insert(marks, { row, val_col, val_col + #item.value, "FetchValue" })
+        if item.hint and item.hint ~= "" then
+          local hint_col = val_col + #item.value
+          table.insert(marks, { row, hint_col, hint_col + #item.hint, "FetchHint" })
+        end
+        if item.key == "lsp" then
+          view.lsp_line = i
+          view.lsp_col = right_col
+        end
+      elseif item.kind == "lsp_item" then
+        local text_col = right_col + key_w + 2
+        local hl = item.attached and "FetchAttached" or "FetchSep"
+        table.insert(marks, { row, text_col, text_col + #((item.attached and "● " or "  ") .. item.name), hl })
       end
     end
-  end
-
-  buf = vim.api.nvim_create_buf(false, true)
-  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-  local ns = vim.api.nvim_create_namespace("fetch")
-  for _, m in ipairs(marks) do
-    vim.api.nvim_buf_add_highlight(buf, ns, m[4], m[1], m[2], m[3])
   end
 
   local width = 0
@@ -488,12 +540,67 @@ function M.show()
   local w = math.min(width, math.max(20, ui.width - 4))
   local h = math.min(height, math.max(5, ui.height - 4))
 
+  vim.bo[buf].modifiable = true
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  local ns = vim.api.nvim_create_namespace("fetch")
+  vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+  for _, m in ipairs(marks) do
+    vim.api.nvim_buf_add_highlight(buf, ns, m[4], m[1], m[2], m[3])
+  end
+  vim.bo[buf].modifiable = false
+
+  if win and vim.api.nvim_win_is_valid(win) then
+    vim.api.nvim_win_set_config(win, {
+      relative = "editor",
+      width = w,
+      height = h,
+      row = math.floor((ui.height - h) / 2),
+      col = math.floor((ui.width - w) / 2),
+    })
+    if view.lsp_line then
+      pcall(vim.api.nvim_win_set_cursor, win, { view.lsp_line, view.lsp_col })
+    end
+  end
+end
+
+local function toggle_lsp()
+  if not view or not win or not vim.api.nvim_win_is_valid(win) then
+    return
+  end
+  if not view.lsp_line or #view.servers == 0 then
+    return
+  end
+  local cur = vim.api.nvim_win_get_cursor(win)
+  if cur[1] ~= view.lsp_line then
+    return
+  end
+  view.expanded = not view.expanded
+  render()
+end
+
+function M.show()
+  if win and vim.api.nvim_win_is_valid(win) then
+    close()
+    return
+  end
+
+  hl_setup()
+  view = collect()
+
+  buf = vim.api.nvim_create_buf(false, true)
+  vim.bo[buf].buftype = "nofile"
+  vim.bo[buf].bufhidden = "wipe"
+  vim.bo[buf].swapfile = false
+  vim.bo[buf].buflisted = false
+  vim.bo[buf].filetype = "fetch"
+
+  local ui = vim.api.nvim_list_uis()[1] or { width = 40, height = 20 }
   win = vim.api.nvim_open_win(buf, true, {
     relative = "editor",
-    width = w,
-    height = h,
-    row = math.floor((ui.height - h) / 2),
-    col = math.floor((ui.width - w) / 2),
+    width = math.max(20, ui.width - 4),
+    height = math.max(5, math.min(20, ui.height - 4)),
+    row = 1,
+    col = 1,
     style = "minimal",
     border = "rounded",
     title = " fetch ",
@@ -501,22 +608,19 @@ function M.show()
     noautocmd = true,
   })
 
-  vim.bo[buf].buftype = "nofile"
-  vim.bo[buf].bufhidden = "wipe"
-  vim.bo[buf].swapfile = false
-  vim.bo[buf].modifiable = false
-  vim.bo[buf].buflisted = false
-  vim.bo[buf].filetype = "fetch"
-  vim.wo[win].winhighlight = "Normal:FetchNormal,FloatBorder:FetchBorder,FloatTitle:FetchTitle"
+  vim.wo[win].winhighlight = "Normal:FetchNormal,FloatBorder:FetchBorder,FloatTitle:FetchTitle,CursorLine:FetchCursor"
   vim.wo[win].number = false
   vim.wo[win].relativenumber = false
-  vim.wo[win].cursorline = false
+  vim.wo[win].cursorline = true
   vim.wo[win].signcolumn = "no"
   vim.wo[win].wrap = false
 
-  local opts = { buffer = buf, nowait = true, silent = true, desc = "Close fetch" }
-  vim.keymap.set("n", "q", close, opts)
-  vim.keymap.set("n", "<Esc>", close, opts)
+  render()
+
+  local opts = { buffer = buf, nowait = true, silent = true }
+  vim.keymap.set("n", "q", close, vim.tbl_extend("force", opts, { desc = "Close fetch" }))
+  vim.keymap.set("n", "<Esc>", close, vim.tbl_extend("force", opts, { desc = "Close fetch" }))
+  vim.keymap.set("n", "<CR>", toggle_lsp, vim.tbl_extend("force", opts, { desc = "Toggle LSP list" }))
   vim.api.nvim_create_autocmd({ "BufWipeout", "BufLeave" }, {
     buffer = buf,
     once = true,
