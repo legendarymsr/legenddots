@@ -524,7 +524,7 @@ if ! stepdone gcc_p1; then
     tar -xf \$SRC/mpc-1.3.1.tar.gz  && mv mpc-1.3.1  mpc
     sed -e '/m64=/s/lib64/lib/' -i.orig gcc/config/i386/t-linux64
     mkdir build && cd build
-    ../configure --target=\$LFS_TGT --prefix=\$LFS/tools \
+    CXX='g++ -std=gnu++17' ../configure --target=\$LFS_TGT --prefix=\$LFS/tools \
       --with-glibc-version=2.42 --with-sysroot=\$LFS --with-newlib \
       --without-headers --enable-default-pie --enable-default-ssp \
       --disable-nls --disable-shared --disable-multilib --disable-threads \
@@ -689,6 +689,7 @@ p2 gcc_p2 "$SRC/gcc-15.2.0.tar.xz" bash -c "
     -i libgcc/Makefile.in libstdc++-v3/include/Makefile.in
   mkdir build && cd build
   ../configure --build=\$(../config.guess) --host=\$LFS_TGT --target=\$LFS_TGT \
+    CXX_FOR_BUILD='g++ -std=gnu++17' \
     LDFLAGS_FOR_TARGET=-L\$PWD/\$LFS_TGT/libgcc \
     --prefix=/usr --with-build-sysroot=\$LFS --enable-default-pie \
     --enable-default-ssp --disable-nls --disable-multilib \
