@@ -68,6 +68,7 @@ legenddots/
 │
 ├── init.lua                   Neovim config (lazy.nvim; yazi.nvim file manager)
 ├── lua/fetch.lua              :Fetch — Neovim sysinfo float
+├── lua/xwm.lua                :Xwm — Neovim as an X11 tiling window manager
 ├── init.el                    Emacs config
 ├── alacritty.toml             Terminal (Tokyo Night, 95% opacity)
 ├── tmux.conf                  tmux (Tokyo Night, vi-mode, hjkl — mirrors nvim)
@@ -328,6 +329,51 @@ Install scripts symlink configs and back up any existing ones.
 
 Config lives in `init.lua` (lazy.nvim) and `modules/home/nixvim.nix` (NixVim declarative).
 `:Fetch` opens a fastfetch-style float with a config summary (`lua/fetch.lua`; `q` or `Esc` closes it).
+
+### Neovim as an X11 window manager (`:Xwm`)
+
+`lua/xwm.lua` turns Neovim into a tiling X11 window manager, written in Lua
+against Xlib through LuaJIT's FFI. No compiled helper: Neovim itself is the
+WM. It runs in a terminal window, makes that window the master tile, and
+tiles everything else you open around it. It only loads on `:Xwm`, so a
+normal Neovim without X never touches it.
+
+Termux (native, not proot), with the Termux:X11 app installed:
+
+```sh
+pkg install x11-repo && pkg install termux-x11-nightly libx11 st
+termux-x11 :1 -xstartup "st -e nvim -c 'Xwm start'"
+```
+
+Then switch to the Termux:X11 app. On a desktop X session with no other
+WM, `xterm -e nvim -c 'Xwm start'` from your `.xinitrc` does the same.
+
+Keys (modifier = `Alt`; Super with `require("xwm").setup({ mod = "Mod4" })`
+before `:Xwm start`). They're grabbed on the X root, so they work from any
+window, including Neovim's own:
+
+| Key | Action |
+|-----|--------|
+| `Alt+Shift+Return` | new terminal (`$XWM_TERMINAL`, else st/aterm/xterm/…) |
+| `Alt+d` | launcher (`$XWM_LAUNCHER`, else `dmenu_run`/`rofi`) |
+| `Alt+j` / `Alt+k` | focus next / previous window |
+| `Alt+Shift+j` / `Alt+Shift+k` | move window down / up the stack |
+| `Alt+Return` | swap focused window with the master |
+| `Alt+h` / `Alt+l` | shrink / grow the master area |
+| `Alt+Space` | cycle layout: tile → bstack → monocle |
+| `Alt+Shift+f` | toggle floating |
+| `Alt+Shift+c` | close window (asks politely, kills if it ignores WM_DELETE) |
+| `Alt+n` | jump back to the Neovim tile |
+| `Alt+1`…`9` / `Alt+Shift+1`…`9` | view workspace / send window to it |
+| `Alt+Shift+e` | stop the WM (windows stay open) |
+
+Tapping or clicking a window also focuses it. Commands: `:Xwm start|stop|status`,
+`:Xwm next|prev|zoom|close|float|nvim|grow|shrink`, `:Xwm layout [tile|bstack|monocle]`,
+`:Xwm view N`, `:Xwm send N`, `:Xwm term`, `:XwmSpawn <command>`.
+
+A portrait screen starts in `bstack` (master on top), a landscape one in
+`tile` (master on the left); rotating re-tiles. Dialogs float centred.
+Quitting Neovim ends the WM; the other windows keep running untiled.
 
 ### LSP
 

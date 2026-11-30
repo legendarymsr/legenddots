@@ -401,3 +401,19 @@ if repo ~= "" and vim.fn.isdirectory(repo .. "/lua") == 1 then
   vim.opt.rtp:prepend(repo)
 end
 require("fetch")
+
+-- 8. XWM (Neovim as an X11 window manager — lua/xwm.lua)
+-- Only stubs here: the module (and libX11) load on first :Xwm, so Neovim
+-- without an X server never touches it.
+vim.api.nvim_create_user_command("Xwm", function(o) require("xwm").cmd(o.fargs) end, {
+  nargs = "*",
+  desc = "X11 window manager: start|stop|status|next|prev|zoom|close|float|layout|view|send|nvim|term|spawn",
+  complete = function(_, line)
+    if #vim.split(line, "%s+") > 2 then return {} end
+    return { "start", "stop", "status", "next", "prev", "zoom", "close", "float", "layout",
+      "view", "send", "nvim", "term", "spawn", "grow", "shrink" }
+  end,
+})
+vim.api.nvim_create_user_command("XwmSpawn", function(o) require("xwm").cmd({ "spawn", o.args }) end, {
+  nargs = "+", complete = "shellcmd", desc = "Run a program under the Neovim window manager",
+})
