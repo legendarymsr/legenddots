@@ -412,7 +412,17 @@ if ! step_done sources; then
     out="$LFS/sources/$f"
     [[ -s "$out" ]] && continue
     info "Downloading $f..."
-    dl "$out" "${PKGS[$f]}" || { rm -f "$out"; warn "Failed: $f"; failed+=("$f"); }
+    url="${PKGS[$f]}"
+    if ! dl "$out" "$url"; then
+      rm -f "$out"
+      if [[ "$url" == https://ftp.gnu.org/gnu/* ]]; then
+        alt="https://mirrors.kernel.org/gnu/${url#https://ftp.gnu.org/gnu/}"
+        info "Retrying $f from mirrors.kernel.org..."
+        dl "$out" "$alt" || { rm -f "$out"; warn "Failed: $f"; failed+=("$f"); }
+      else
+        warn "Failed: $f"; failed+=("$f")
+      fi
+    fi
   done
 
   for url in \
