@@ -745,6 +745,7 @@ p2 util_linux_tmp "$SRC/util-linux-2.41.1.tar.xz" bash -c "
     --disable-chfn-chsh --disable-login --disable-nologin --disable-su \
     --disable-setpriv --disable-runuser --disable-pylibmount \
     --disable-static --disable-liblastlog2 --without-python \
+    --without-ncursesw --without-ncurses --without-tinfo \
     ADJTIME_PATH=/var/lib/hwclock/adjtime \
     --docdir=/usr/share/doc/util-linux-2.41.1
   make \$MAKEFLAGS && make DESTDIR=\$LFS install
