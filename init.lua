@@ -229,7 +229,7 @@ require("lazy").setup({
           map("<leader>dd", vim.diagnostic.open_float, "Diagnostics float")
           map("[d",         function() vim.diagnostic.jump({ count = -1 }) end, "Prev diagnostic")
           map("]d",         function() vim.diagnostic.jump({ count = 1 })  end, "Next diagnostic")
-          map("<leader>dl", "<cmd>Telescope diagnostics<cr>", "Diagnostics list")
+          map("<leader>dD", "<cmd>Telescope diagnostics<cr>", "Diagnostics list")  -- <leader>dl is the debug launch picker
         end,
       })
 
@@ -272,6 +272,8 @@ require("lazy").setup({
   },
 
   -- DEBUGGER: gdb DAP (no Mason; gdb 14+ `-i dap`, works on Termux)
+  -- F5 compiles the current C/C++/Rust file if needed, asks for args once,
+  -- and starts gdb in the file's directory. See lua/gdbdap.lua.
   {
     "mfussenegger/nvim-dap",
     dependencies = {
@@ -280,7 +282,9 @@ require("lazy").setup({
     },
     cmd = { "DapBuild" },
     keys = {
-      { "<leader>dc", function() require("dap").continue() end, desc = "Continue / Start" },
+      { "<leader>dc", function() require("gdbdap").f5() end, desc = "Continue / Start" },
+      { "<leader>da", function() require("gdbdap").edit_args() end, desc = "Debug args" },
+      { "<leader>dl", function() require("gdbdap").pick() end, desc = "Debug launch..." },
       { "<leader>db", function() require("dap").toggle_breakpoint() end, desc = "Toggle breakpoint" },
       { "<leader>dB", function()
           vim.ui.input({ prompt = "Breakpoint condition: " }, function(cond)
@@ -293,131 +297,14 @@ require("lazy").setup({
       { "<leader>dC", function() require("dap").run_to_cursor() end, desc = "Run to cursor" },
       { "<leader>du", function() require("dapui").toggle() end, desc = "Toggle DAP UI" },
       { "<leader>de", function() require("dapui").eval() end, mode = { "n", "v" }, desc = "Eval" },
-      { "<leader>dt", function() require("dap").terminate() end, desc = "Terminate" },
-      { "<F5>",  function() require("dap").continue() end, desc = "Continue / Start" },
+      { "<leader>dt", function() require("gdbdap").terminate() end, desc = "Terminate" },
+      { "<F5>",  function() require("gdbdap").f5() end, desc = "Continue / Start" },
       { "<F10>", function() require("dap").step_over() end, desc = "Step over" },
       { "<F11>", function() require("dap").step_into() end, desc = "Step into" },
       { "<F12>", function() require("dap").step_out() end, desc = "Step out" },
     },
     config = function()
-      local dap, dapui = require("dap"), require("dapui")
-      require("nvim-dap-virtual-text").setup()
-      dapui.setup()
-      dap.listeners.before.attach.dapui_config = function() dapui.open() end
-      dap.listeners.before.launch.dapui_config = function() dapui.open() end
-      dap.listeners.before.event_terminated.dapui_config = function() dapui.close() end
-      dap.listeners.before.event_exited.dapui_config = function() dapui.close() end
-
-      -- Tokyo Night signs (re-applied after :colorscheme)
-      local function style()
-        vim.api.nvim_set_hl(0, "DapBreakpoint",          { fg = "#f7768e" })
-        vim.api.nvim_set_hl(0, "DapBreakpointCondition", { fg = "#ff9e64" })
-        vim.api.nvim_set_hl(0, "DapBreakpointRejected",  { fg = "#565f89" })
-        vim.api.nvim_set_hl(0, "DapLogPoint",            { fg = "#7dcfff" })
-        vim.api.nvim_set_hl(0, "DapStopped",             { fg = "#e0af68", bold = true })
-        vim.api.nvim_set_hl(0, "DapStoppedLine",         { bg = "#292e42" })
-        local signs = {
-          { "DapBreakpoint",          "●", "DapBreakpoint" },
-          { "DapBreakpointCondition", "◐", "DapBreakpointCondition" },
-          { "DapBreakpointRejected",  "○", "DapBreakpointRejected" },
-          { "DapLogPoint",            "◆", "DapLogPoint" },
-          { "DapStopped",             "▶", "DapStopped", "DapStoppedLine" },
-        }
-        for _, s in ipairs(signs) do
-          vim.fn.sign_define(s[1], { text = s[2], texthl = s[3], linehl = s[4] or "", numhl = s[3] })
-        end
-      end
-      style()
-      vim.api.nvim_create_autocmd("ColorScheme", {
-        group = vim.api.nvim_create_augroup("DapTokyoNight", { clear = true }),
-        callback = style,
-      })
-
-      -- vim.ui.input so dressing.nvim wraps the prompts; cancel aborts the session
-      local function prompt(opts, then_fn)
-        return coroutine.create(function(co)
-          vim.ui.input(opts, function(value)
-            coroutine.resume(co, then_fn and then_fn(value) or value)
-          end)
-        end)
-      end
-      local function program_path(default)
-        return prompt({
-          prompt = "Path to executable: ",
-          default = default,
-          completion = "file",
-        }, function(value)
-          return (value and value ~= "") and value or dap.ABORT
-        end)
-      end
-      local function program_args()
-        return prompt({ prompt = "Args: ", default = "" }, function(value)
-          if value == nil then return dap.ABORT end
-          return vim.split(value, "%s+", { trimempty = true })
-        end)
-      end
-      local function aout()
-        return vim.fn.getcwd() .. "/a.out"
-      end
-      local function current_bin()
-        local r = vim.fn.expand("%:p:r")
-        return (r ~= "" and r) or aout()
-      end
-
-      dap.adapters.gdb = function(cb)
-        if vim.fn.executable("gdb") == 0 then
-          vim.notify("gdb not found in PATH (need gdb 14+ for DAP mode)", vim.log.levels.ERROR)
-          return
-        end
-        cb({ type = "executable", command = "gdb", args = { "-i", "dap" } })
-      end
-
-      dap.configurations.c = {
-        {
-          name = "Launch file",
-          type = "gdb",
-          request = "launch",
-          program = function() return program_path(aout()) end,
-          args = function() return program_args() end,
-          cwd = "${workspaceFolder}",
-        },
-        {
-          name = "Attach to process",
-          type = "gdb",
-          request = "attach",
-          pid = require("dap.utils").pick_process,
-          cwd = "${workspaceFolder}",
-        },
-        {
-          name = "Launch with args",
-          type = "gdb",
-          request = "launch",
-          program = function() return program_path(current_bin()) end,
-          args = function() return program_args() end,
-          cwd = "${workspaceFolder}",
-        },
-      }
-      dap.configurations.cpp = dap.configurations.c
-      dap.configurations.rust = dap.configurations.c
-
-      vim.api.nvim_create_user_command("DapBuild", function()
-        local src = vim.fn.expand("%:p")
-        if src == "" or vim.fn.filereadable(src) == 0 then
-          vim.notify("DapBuild: no file to compile", vim.log.levels.ERROR)
-          return
-        end
-        local out = vim.fn.expand("%:p:r")
-        local r = vim.system({ "cc", "-g", "-O0", "-o", out, src }, { text = true }):wait()
-        if r.code ~= 0 then
-          vim.notify(r.stderr ~= "" and r.stderr or "DapBuild: compile failed", vim.log.levels.ERROR)
-          return
-        end
-        dap.run({ name = "DapBuild", type = "gdb", request = "launch", program = out, cwd = vim.fn.getcwd() })
-      end, { desc = "Compile the current C file with cc -g -O0 and start gdb" })
-
-      pcall(function()
-        require("which-key").add({ { "<leader>d", group = "Debug", mode = { "n", "v" } } })
-      end)
+      require("gdbdap").setup()
     end,
   },
 
