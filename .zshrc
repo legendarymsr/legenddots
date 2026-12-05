@@ -298,7 +298,11 @@ tldr() {                                     # tldr pages open in neovim too
     [[ "$1" == -* ]] && { command tldr "$@"; return; }
     local page
     page="$(command tldr --raw "$@")" || return
-    print -r -- "$page" | nvim -R +'setlocal ft=markdown nomodified' -
+    print -r -- "$page" | nvim -R \
+        +'setlocal buftype=nofile bufhidden=wipe ft=markdown conceallevel=2' \
+        +"file tldr://${(j:-:)@}" \
+        +'setlocal nonumber norelativenumber signcolumn=no nomodified' \
+        +'nnoremap <buffer> q <cmd>quit<cr>' -
 }
 
 alias v='nvim'
