@@ -497,7 +497,7 @@ bpkg() {
   local d; d=$(mktemp -d "$SRC/build.XXXXXX")
   tar -xf "$arc" -C "$d" --strip-components=1
   pushd "$d" >/dev/null
-  "$@"
+  if [ "$1" = bash ] && [ "${2:-}" = -c ]; then shift; bash -e "$@"; else "$@"; fi
   popd >/dev/null
   rm -rf "$d"
 }
@@ -811,7 +811,7 @@ bpkg() {
   local d; d=$(mktemp -d "$SRC/build.XXXXXX")
   tar -xf "$arc" -C "$d" --strip-components=1
   pushd "$d" >/dev/null
-  "$@"
+  if [ "$1" = bash ] && [ "${2:-}" = -c ]; then shift; bash -e "$@"; else "$@"; fi
   popd >/dev/null
   rm -rf "$d"
 }
