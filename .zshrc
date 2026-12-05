@@ -294,6 +294,12 @@ export PATH="$HOME/.local/bin:$PATH"
 export EDITOR="${EDITOR:-/usr/local/bin/edit}"
 export VISUAL="${VISUAL:-$EDITOR}"
 export MANPAGER="${MANPAGER:-nvim +Man!}"   # man pages open in neovim (:Man)
+tldr() {                                     # tldr pages open in neovim too
+    [[ "$1" == -* ]] && { command tldr "$@"; return; }
+    local page
+    page="$(command tldr --raw "$@")" || return
+    print -r -- "$page" | nvim -R +'setlocal ft=markdown nomodified' -
+}
 
 alias v='nvim'
 alias vi='nvim'
