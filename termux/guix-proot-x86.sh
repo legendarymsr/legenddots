@@ -14,7 +14,7 @@
 #   bash ~/legenddots/termux/guix-proot-x86.sh            # install x86_64 Debian + Guix + pull
 #   bash ~/legenddots/termux/guix-proot-x86.sh guix install icecat    # downloads!
 #   bash ~/legenddots/termux/guix-proot-x86.sh weather icecat
-#   bash ~/legenddots/termux/guix-proot-x86.sh run -- icecat          # GUI into pocketwl
+#   bash ~/legenddots/termux/guix-proot-x86.sh run -- icecat          # GUI into wwm
 #   bash ~/legenddots/termux/guix-proot-x86.sh login|pull|authorize|daemon|doctor|reset
 #
 # Env: GUIX_X86_ALIAS (default debian-x86)  SKIP_PULL=1
@@ -93,12 +93,12 @@ exec guix $(printf '%q ' "$@")"; rc=$?; unwake; exit $rc ;;
   daemon)  installed || { warn "run setup first"; exit 1; }; pd 'pgrep -x guix-daemon >/dev/null && echo "guix-daemon running" || echo "not running — see /var/log/guix-daemon.log"'; exit $? ;;
   login)   installed || { warn "run setup first"; exit 1; }; wake; pdx bash -lc "$PROOT_PREP
 exec bash -i"; unwake; exit $? ;;
-  run)     # run a GUI app in pocketwl: guix-proot-x86.sh run -- icecat
+  run)     # run a GUI app in wwm: guix-proot-x86.sh run -- icecat
     shift; [ "${1:-}" = "--" ] && shift
     installed || { warn "run setup first"; exit 1; }
     export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-${TMPDIR:-$PREFIX/tmp}}"
     WL="${WAYLAND_DISPLAY:-wayland-1}"
-    [ -S "$XDG_RUNTIME_DIR/$WL" ] || { warn "no Wayland socket — start pocketwl (termux/start) and run this INSIDE it"; exit 1; }
+    [ -S "$XDG_RUNTIME_DIR/$WL" ] || { warn "no Wayland socket — start wwm (termux/start, or :Wwm start) and run this INSIDE it"; exit 1; }
     wake
     DISTRO_ARCH=x86_64 PROOT_DISTRO_X64_EMULATOR="$EMU" proot-distro login "$ALIAS" --shared-tmp \
       --bind "$XDG_RUNTIME_DIR:$XDG_RUNTIME_DIR" -- \
@@ -264,7 +264,7 @@ cat <<EOF
    substitute coverage, so packages — IceCat included — download instead of build:
      bash ~/legenddots/termux/guix-proot-x86.sh weather icecat     # expect >0%
      bash ~/legenddots/termux/guix-proot-x86.sh guix install icecat
-     # then, from a terminal INSIDE pocketwl (termux/start):
+     # then, from a terminal INSIDE wwm (termux/start, or :Wwm start):
      bash ~/legenddots/termux/guix-proot-x86.sh run -- icecat
    Everything runs under emulation, so it's slow — fine for light use.
    If QEMU acts up, retry with PROOT_DISTRO_X64_EMULATOR=BLINK (after reset).

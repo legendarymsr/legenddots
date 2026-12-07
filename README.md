@@ -408,9 +408,19 @@ termux-x11 :1 &
 DISPLAY=:1 nvim -c 'Wwm start'
 ```
 
-Then switch to the Termux:X11 app: foot opens with a second Neovim inside it,
-and every `:Wwm` command or key below works from that one (the first stays in
-Termux and works too). On a Gentoo TTY run it straight, no Neovim needed first:
+Or `bash ~/legenddots/termux/start`, which starts Termux:X11 and that Neovim
+for you. Then switch to the Termux:X11 app: foot opens with a second Neovim
+inside it, and every `:Wwm` command or key below works from that one (the first
+stays in Termux and works too).
+
+Termux:GUI, with no X server (needs the Termux:GUI app; Termux's wlroots 0.20.2
+ships a `termuxgui` backend):
+
+```sh
+WLR_BACKENDS=tgui nvim -c 'Wwm start'
+```
+
+On a Gentoo TTY run it straight, no Neovim needed first:
 `wwm -s 'foot -o csd.preferred=none nvim'`.
 
 Keys (normal mode, from any Neovim that can see `$WWM_SOCK`):
@@ -501,7 +511,7 @@ On niri, **`Super+F`** launches `alacritty -e tmux new-session -- nvim -c Yazi`,
 
 > **Gentoo note:** `yazi` isn't in the main tree — it's `app-misc/yazi` in the **GURU** overlay (already enabled by `gentoo/setup`). `tmux` is `app-misc/tmux` in the main tree. Both are installed by the setup script.
 
-Runs on **Termux** too — the same config branches on `$TERMUX_VERSION` (falls back to `screen-256color`, drops the `Alt+h/l` window keys that pocketwl claims). Install/symlink steps: `termux/README.md` → *Editor & tmux*.
+Runs on **Termux** too — the same config branches on `$TERMUX_VERSION` (falls back to `screen-256color`). `Alt+h`/`Alt+l` cycle windows there as well; wwm only claims `Alt+Esc`. Install/symlink steps: `termux/README.md` → *Editor & tmux*.
 
 ---
 
@@ -540,8 +550,7 @@ Guix/ratpoison works differently — every bind goes through a **prefix key** (`
 any later version. Full text in [`LICENSE`](LICENSE).
 
 Vendored/third-party files keep their own upstream licenses — notably the
-suckless `config.h` files (ISC/MIT), `termux/wlr-layer-shell-unstable-v1.xml`
-(MIT), and the IceCat branding assets.
+suckless `config.h` files (ISC/MIT), and the IceCat branding assets.
 
 ### Installed packages
 

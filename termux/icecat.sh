@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Genuine GNU IceCat inside pocketwl — via a proot distro + GNU Guix.
+# Genuine GNU IceCat inside wwm — via a proot distro + GNU Guix.
 #
 # WHY THIS SHAPE (read this — it's the honest situation):
 #   * GNU IceCat has NO aarch64 binary. The FSF ships it x86_64-only, and
@@ -20,11 +20,11 @@
 #     script does the standard steps but cannot guarantee first-run success.
 #   * If Guix has no aarch64 *substitute* for icecat, it BUILDS FROM SOURCE
 #     (Firefox-class — hours). Your device's RAM can handle it; time is the cost.
-#   * IceCat renders through pocketwl's software (llvmpipe) path — usable, not fast.
+#   * IceCat renders through wwm's software (llvmpipe) path — usable, not fast.
 #
 # Usage:
 #   bash ~/legenddots/termux/icecat.sh            # set everything up
-#   bash ~/legenddots/termux/icecat.sh launch     # run IceCat inside pocketwl
+#   bash ~/legenddots/termux/icecat.sh launch     # run IceCat inside wwm
 # =============================================================================
 set -u
 
@@ -37,11 +37,11 @@ if [[ "${1:-}" == "launch" ]]; then
   export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-${TMPDIR:-$PREFIX/tmp}}"
   WL="${WAYLAND_DISPLAY:-wayland-1}"
   if [[ ! -S "$XDG_RUNTIME_DIR/$WL" ]]; then
-    warn "No Wayland socket at $XDG_RUNTIME_DIR/$WL — start pocketwl first (bash termux/start),"
-    warn "then run this from a terminal *inside* pocketwl so WAYLAND_DISPLAY is set."
+    warn "No Wayland socket at $XDG_RUNTIME_DIR/$WL — start wwm first (bash termux/start, or :Wwm start),"
+    warn "then run this from a terminal *inside* wwm so WAYLAND_DISPLAY is set."
     exit 1
   fi
-  say "Launching IceCat in the $DISTRO proot (Wayland → pocketwl)..."
+  say "Launching IceCat in the $DISTRO proot (Wayland → wwm)..."
   # Bind the Termux runtime dir (with the wayland socket) into the proot and
   # point IceCat at it. --shared-tmp also exposes $PREFIX/tmp.
   exec proot-distro login "$DISTRO" --shared-tmp -- \
@@ -89,9 +89,9 @@ GUIX_DISTRO="$DISTRO" bash "$SELF_DIR/guix-proot.sh" guix install icecat \
 
 cat <<EOF
 
-:: Setup attempted. To run IceCat inside pocketwl:
-     1. bash ~/legenddots/termux/start          # start pocketwl (open Termux:X11)
-     2. from a terminal INSIDE pocketwl:
+:: Setup attempted. To run IceCat inside wwm:
+     1. bash ~/legenddots/termux/start          # start wwm (open Termux:X11)
+     2. from a terminal INSIDE wwm:
           bash ~/legenddots/termux/icecat.sh launch
 
 Tip: 'bash ~/legenddots/termux/guix-proot.sh guix weather icecat' shows whether a

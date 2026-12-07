@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# pocketwl — install native Termux dependencies and build the compositor.
+# Install native Termux dependencies and build wwm, the repo's wlroots compositor.
 # Run inside Termux (not proot):  bash ~/legenddots/termux/setup.sh
 set -u
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$DIR/.." && pwd)"
 say()  { echo ":: $*"; }
 warn() { echo "!! $*" >&2; }
 
@@ -22,29 +23,29 @@ pkg upgrade -y >/dev/null 2>&1 || true
 
 # ── 2. Toolchain + terminal + launcher (never blocks on Wayland lib names) ────
 say "Installing toolchain + terminal + Termux:X11 launcher..."
-pkg install -y clang make pkg-config libxkbcommon foot termux-x11-nightly \
+pkg install -y clang make pkg-config libxkbcommon foot termux-x11-nightly neovim \
   || warn "some of these failed — continuing; wlroots is the critical one below"
 
-# A Wayland launcher for Alt+D. Which one is packaged varies across Termux
-# mirrors (fuzzel is often absent), so install the first that resolves.
-say "Installing an app launcher (for Alt+D)..."
+# A Wayland launcher for :Wwm launcher. Which one is packaged varies across
+# Termux mirrors (fuzzel is often absent), so install the first that resolves.
+say "Installing an app launcher (for :Wwm launcher / <leader>wd)..."
 GOTLAUNCHER=""
 # Prefer Wayland GUI launchers, then X11 ones (rofi/dmenu — they pop up on the
-# Termux:X11 server; the picked app still launches into pocketwl over Wayland).
+# Termux:X11 server; the picked app still launches into wwm over Wayland).
 for l in fuzzel wofi tofi bemenu rofi dmenu; do
   pkg install -y "$l" >/dev/null 2>&1 && { echo "   + $l"; GOTLAUNCHER=1; break; }
 done
 # Last resort: fzf terminal launcher (foot + fzf are always available in Termux).
 if [[ -z "$GOTLAUNCHER" ]]; then
   say "   no GUI launcher packaged here — installing fzf for the terminal fallback"
-  pkg install -y fzf >/dev/null 2>&1 && echo "   + fzf (Alt+D → foot + fzf picker)" \
-    || warn "   fzf install failed — Alt+D will be inert"
+  pkg install -y fzf >/dev/null 2>&1 && echo "   + fzf (:Wwm launcher → foot + fzf picker)" \
+    || warn "   fzf install failed — :Wwm launcher will warn if nothing is set"
 fi
 
 # X11 dev/protocol packages: wlroots is built with the X11 backend (needed to
 # nest inside Termux:X11), so its pkg-config graph Requires xproto/xcb/x11/etc.
 # Termux installs wlroots's *runtime* X libs but not these dev/proto .pc files,
-# and a single missing one makes `pkg-config --cflags wlroots` fail silently
+# and a single missing one makes `pkg-config --cflags wlroots-0.20` fail silently
 # (no -I paths → "wlr/backend.h not found"). xorgproto (→ xproto.pc) is the key
 # one. Install them ONE AT A TIME so a single unavailable name doesn't abort the
 # whole batch (apt is all-or-nothing per command).
@@ -87,10 +88,10 @@ fi
 WLROOTS_VER=$(pkg-config --modversion "$WLROOTS_PC" 2>/dev/null || echo "?")
 say "Found $WLROOTS_PC (version $WLROOTS_VER)"
 case "$WLROOTS_VER" in
-  0.18*) : ;;  # exactly what pocketwl.c targets
-  *) warn "pocketwl.c targets the wlroots 0.18 API; you have $WLROOTS_VER."
+  0.20*) : ;;  # what wwm.c targets
+  *) warn "wwm.c targets the wlroots 0.20 API; you have $WLROOTS_VER."
      warn "It may still build, or the compiler may flag a few renamed symbols."
-     warn "If it errors, diff pocketwl.c against upstream tinywl for $WLROOTS_VER"
+     warn "If it errors, diff wwm/wwm.c against upstream tinywl for $WLROOTS_VER"
      warn "  (gitlab.freedesktop.org/wlroots/wlroots, matching tag). See README." ;;
 esac
 
@@ -114,24 +115,27 @@ if [[ ! -f "$XML_DIR/stable/xdg-shell/xdg-shell.xml" ]]; then
 fi
 
 # ── 5. Build ──────────────────────────────────────────────────────────────────
-say "Building pocketwl..."
-make -C "$DIR" clean >/dev/null 2>&1 || true
-if make -C "$DIR" pocketwl; then
-  cat <<EOF
+say "Building wwm..."
+make -C "$ROOT/wwm" clean >/dev/null 2>&1 || true
+if make -C "$ROOT/wwm"; then
+  cat <<MSG
 
-:: Success — built: $DIR/pocketwl
+:: Success — built: $ROOT/wwm/wwm
 
 Next:
   1. Install the *Termux:X11* app (the X server) from F-Droid or
      github.com/termux/termux-x11 — the package above is only the launcher.
-  2. Launch:  bash $DIR/start   (then open the Termux:X11 app)
+     For the Termux:GUI backend instead, install the Termux:GUI app.
+  2. Launch (Termux:X11):  bash $DIR/start   (then open the Termux:X11 app)
+     Or (Termux:GUI):      WLR_BACKENDS=tgui nvim -c 'Wwm start'
 
-Keys (modifier = Alt): Alt+Return terminal · Alt+D launcher (fuzzel) ·
-                       Alt+F1 cycle · Alt+Escape quit · Alt+drag move/resize
-EOF
+Keys (from Neovim, leader is Space): <leader>wj / wk focus next / prev ·
+  <leader>wc close · <leader>wf fullscreen · <leader>wt terminal ·
+  <leader>wd launcher · <leader>wq quit. Alt+Esc also quits the compositor.
+MSG
 else
   warn "Build failed. If the errors are about wlr/* symbols, it's a wlroots"
-  warn "version mismatch ($WLROOTS_VER vs the 0.18 pocketwl.c targets)."
+  warn "version mismatch ($WLROOTS_VER vs the 0.20 wwm.c targets)."
   warn "Paste the first few compiler errors and I'll adapt the source."
   exit 1
 fi
@@ -147,7 +151,7 @@ elif [[ "${FIREFOX:-}" == "1" ]]; then
   BROWSER=f
 else
   echo ""
-  echo "Set up a browser now? (optional — both run in a proot inside pocketwl)"
+  echo "Set up a browser now? (optional — both run in a proot inside wwm)"
   echo "  [y] genuine GNU IceCat   (Guix — heavy/slow, may build from source)"
   echo "  [f] Firefox ESR          (Debian proot — DFSG-free, prebuilt, fast)"
   echo "  [N] skip"

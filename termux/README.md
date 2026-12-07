@@ -1,47 +1,52 @@
-# pocketwl — a pocket Wayland compositor for Android/Termux
+# wwm on Termux
 
-A minimal, from-scratch [wlroots](https://gitlab.freedesktop.org/wlroots/wlroots)
-Wayland compositor (~800 lines of C, derived from wlroots' reference *tinywl*)
-that runs on **native Termux** and displays **nested inside Termux:X11** on
-unrooted Android.
+[wwm](../wwm/wwm.c) is this repo's minimal [wlroots](https://gitlab.freedesktop.org/wlroots/wlroots)
+compositor, driven from Neovim (`:Wwm`, `lua/wwm.lua`). On Termux it runs in two
+ways, both using the wlroots 0.20.2 package from x11-repo (built with the
+`x11` and `termuxgui` backends):
 
-It's a real stacking compositor: xdg-shell windows, cursor, keyboard input,
-window focus, and Alt-drag move/resize. Small enough to read in one sitting,
-which is the point — it's a starting point you own, not a black box.
-
----
-
-## How it works (and why nested X11)
-
-Unrooted Android gives userspace **no DRM/KMS access**, so a Wayland compositor
-can't drive the display directly the way it would on a Linux PC. The standard
-workaround:
-
-- **Termux:X11** is an Android app that provides an X server backed by the
-  device's screen.
-- wlroots has an **X11 backend**: when `DISPLAY` is set, `wlr_backend_autocreate`
-  makes the compositor render into an X11 window instead of a DRM device.
-- So pocketwl runs *inside* Termux:X11 — you get a Wayland compositor whose
-  output is an X11 window shown by the Termux:X11 app. Wayland clients (foot,
-  etc.) connect to pocketwl over `WAYLAND_DISPLAY`; pocketwl paints them into
-  the X11 window; Termux:X11 puts that on screen.
+- **Termux:X11** — wlroots' X11 backend. When `DISPLAY` is set, wwm renders into
+  an X11 window that the Termux:X11 app puts on the screen. This is the usual
+  path on unrooted Android, which has no DRM/KMS for a compositor to drive
+  directly.
+- **Termux:GUI** — wlroots' `termuxgui` backend, which draws into an Android
+  window through the Termux:GUI app, with no X server. Needs that app installed.
+  Start with `WLR_BACKENDS=tgui nvim -c 'Wwm start'`.
 
 ```
-Wayland apps ──WAYLAND_DISPLAY──▶ pocketwl ──X11 backend──▶ Termux:X11 ──▶ screen
+Wayland apps ──WAYLAND_DISPLAY──▶ wwm ──X11 backend──▶ Termux:X11 ──▶ screen
+Wayland apps ──WAYLAND_DISPLAY──▶ wwm ──termuxgui────▶ Termux:GUI ──▶ screen
 ```
 
-Rooted devices could skip Termux:X11 and let wlroots use DRM directly — that's a
-different build (see "Rooted" below).
+wwm is deliberately small: xdg-shell windows and popups (so application menus
+open), master/stack tiling, click to focus, a Unix-socket control channel, and
+almost no keybindings of its own (only `Alt+Esc` to quit). Neovim is the brain.
+A few things it does not do, so there are no surprises:
+
+- **No layer-shell.** Launchers that require it (fuzzel, wofi, and Termux's rofi
+  in Wayland mode) won't appear as an overlay. Use `:Wwm launcher` with a
+  launcher that can run as an xdg-shell window, or `termux/rofi-launch` (it
+  forces rofi onto X11 when nested in Termux:X11 and still starts the picked
+  app as a Wayland client).
+- **No compositor-side touch mapping.** Finger input is whatever the backend
+  already gives you (Termux:X11's pointer emulation still produces clicks).
+- **No decorations and no mouse-drag move/resize.** Windows tile; `:Wwm full`
+  (or `<leader>wf`) toggles fullscreen.
+
+On a Linux TTY (for example Yuki), skip the Android apps and run
+`wwm -s 'foot -o csd.preferred=none nvim'` from the console.
 
 ---
 
 ## Prerequisites
 
 1. **Termux** (from F-Droid — *not* the outdated Play Store build).
-2. **Termux:X11 app** — the X server. Install the APK from F-Droid or
+2. For the X11 path: the **Termux:X11 app** from F-Droid or
    [github.com/termux/termux-x11](https://github.com/termux/termux-x11). The
    `termux-x11-nightly` Termux *package* only provides the `termux-x11` launcher
    command; the APK is the actual display server and must be installed separately.
+3. For the Termux:GUI path: the **Termux:GUI app**, and start with
+   `WLR_BACKENDS=tgui` as shown below.
 
 ---
 
@@ -51,8 +56,8 @@ different build (see "Rooted" below).
 # in Termux
 pkg install git
 git clone https://github.com/legendarymsr/legenddots ~/legenddots
-bash ~/legenddots/termux/setup.sh     # installs deps, builds ./pocketwl
-bash ~/legenddots/termux/start        # starts Termux:X11 + pocketwl
+bash ~/legenddots/termux/setup.sh     # installs deps, builds wwm/
+bash ~/legenddots/termux/start        # starts Termux:X11 + nvim -c 'Wwm start'
 ```
 
 > **`E: Unable to locate package wlroots` / `foot`?** Those live in Termux's
@@ -65,73 +70,54 @@ bash ~/legenddots/termux/start        # starts Termux:X11 + pocketwl
 > + `wayland-scanner` included) automatically. If even `wlroots` won't resolve,
 > your mirror is stale: run `termux-change-repo`, pick a fresh mirror, then retry.
 
-Then switch to the **Termux:X11 app** to see the compositor. A terminal (`foot`)
-opens automatically.
+Then switch to the **Termux:X11 app** to see the compositor. foot opens with
+Neovim inside it; `:Wwm` commands and the keys below work from that Neovim.
 
-### Keybindings (modifier = Alt)
+**Termux:GUI** instead of Termux:X11:
 
-| Key | Action |
-|-----|--------|
-| `Alt+Return` | spawn a terminal (`$POCKETWL_TERMINAL`, default `foot`) |
-| `Alt+D` | app launcher (`$POCKETWL_LAUNCHER`, default `fuzzel`) |
-| `Alt+h/j/k/l` | **focus the tile left / down / up / right** |
-| `Alt+Ctrl+h/j/k/l` | **move (swap) the focused tile** in that direction |
-| `Alt+Shift+H/J/K/L` | same move, for keyboards that have a Shift key |
-| `Alt+Left` / `Alt+Right` | shrink / grow the master column |
-| `Alt+t` | toggle tiling on/off |
-| `Alt+F1` | cycle focus between windows |
-| `Alt+Escape` | quit the compositor |
-| `Alt + left-drag` | move a window (when tiling is off) |
-| `Alt + right-drag` | resize a window (when tiling is off) |
+```sh
+bash ~/legenddots/termux/setup.sh     # same build
+WLR_BACKENDS=tgui nvim -c 'Wwm start'
+```
 
-Change the terminal with `POCKETWL_TERMINAL=st bash start`, or the launcher with
-`POCKETWL_LAUNCHER=wofi`, or edit `start`.
+Or by hand on Termux:X11, without `start`:
 
-### Tiling
+```sh
+make -C ~/legenddots/wwm
+termux-x11 :1 &
+DISPLAY=:1 nvim -c 'Wwm start'
+```
 
-Windows tile automatically in a **master–stack** layout (like dwm): the first
-window is the *master*, taking the left half; each new window joins the *stack*
-that splits the right half into equal rows. One window fills the screen. Move
-focus between tiles with **`Alt+h/j/k/l`** (directional — nearest window in that
-direction) and **move/swap** the focused tile with **`Alt+Ctrl+h/j/k/l`** (or
-`Alt+Shift+H/J/K/L` if your keyboard has Shift — Termux:X11's extra-keys row has
-Ctrl+Alt but usually no Shift; swapping into the master slot promotes it). Resize
-the master with
-`Alt+Left`/`Alt+Right`, and toggle tiling off with `Alt+t` (then windows float and
-`Alt+drag` moves/resizes them). A new window becomes the master; close one and the
-rest re-tile to fill the space.
+### Keys
 
-### Touch
+wwm itself only binds `Alt+Esc` (quit). Everything else is sent from Neovim
+over `$WWM_SOCK` (leader is Space):
 
-pocketwl maps **touch onto the pointer**: a tap warps the cursor and left-clicks,
-a drag moves it. That makes finger input work with pointer-only apps (foot,
-fuzzel) — the practical win on a phone. (Real multitouch would need
-`wlr_seat_touch_*`, but almost nothing on this stack uses it.)
+| Key | Command | Action |
+|-----|---------|--------|
+| `<leader>wj` / `<leader>wk` | `:Wwm next` / `:Wwm prev` | focus next / previous window |
+| `<leader>wc` | `:Wwm close` | close the focused window |
+| `<leader>wf` | `:Wwm full` | toggle the focused window fullscreen |
+| `<leader>wt` | `:Wwm term` | new terminal (`$WWM_TERMINAL`, else `foot -o csd.preferred=none`) |
+| `<leader>wd` | `:Wwm launcher` | launcher (`$WWM_LAUNCHER`, else fuzzel/wofi/tofi-drun/bemenu-run) |
+| `<leader>wq` | `:Wwm stop` | quit the compositor |
 
-### Session identity
+Also `:Wwm start [command]|status` and `:WwmSpawn <command>`. From a shell
+inside the compositor: `echo 'focus next' | nc -U "$WWM_SOCK"`. Change the
+terminal with `WWM_TERMINAL=...`, or the launcher with `WWM_LAUNCHER=...`
+(for rofi under Termux:X11, point it at `termux/rofi-launch`).
 
-The compositor exports `XDG_CURRENT_DESKTOP=pocketwl` and
-`XDG_SESSION_TYPE=wayland`, so apps that branch on the session (and fastfetch's
-WM/DE detection) can identify it — otherwise there's no Wayland protocol to ask
-"which compositor?".
+### Tiling and sizing
 
-### Window sizing / filling the screen
+The first window is the *master* tile; later windows stack beside it on a
+landscape screen, or below it on a portrait one. One window fills the output.
+Closing a window reflows the rest. Fullscreen (`:Wwm full`, or a client's own
+request such as Firefox's `F11`) makes the focused window cover the output.
 
-Two things had to line up for pocketwl to actually fill the phone screen:
-
-1. **The output.** wlroots' X11 backend defaults its window to a fixed
-   **1024×768**, so the compositor showed up letterboxed in a corner of
-   Termux:X11. pocketwl now reads the real screen size off the X server (via
-   `xcb`, the same `DISPLAY` the backend uses) and sets the output to a **custom
-   mode** matching it — so the compositor covers the whole Termux:X11 canvas.
-   (On the rooted DRM path there's no `DISPLAY`, so it falls back to the panel's
-   preferred mode.)
-2. **The windows.** On a phone, tiny floating windows are useless, so **every
-   window opens filling the output** (sized on first commit, not left at the
-   client's default), and explicit **maximize / fullscreen requests** (e.g.
-   Firefox's `F11`) are honored — resized to cover the output, client told it's
-   fullscreen/maximized. No bars or gaps, so "maximized" and "fullscreen" both
-   just mean "the whole screen".
+wlroots' X11 backend would otherwise open a 1024×768 window. wwm reads the real
+Termux:X11 screen size over xcb and sets a matching mode, so it fills the
+canvas. On the Termux:GUI path there is no `DISPLAY`, so it uses the backend's
+preferred mode.
 
 ---
 
@@ -171,12 +157,12 @@ links are stable it's idempotent.
   `*:RGB` override.
 - **prefix** — `Alt+Space`, same as desktop. Termux's extra-keys row has `Alt`
   (swipe it up if hidden).
-- **window keys** — the desktop's no-prefix `Alt+h`/`Alt+l` window cycle is
-  disabled on Termux, because **pocketwl claims `Alt+hjkl`** for tile focus. Use
-  the prefix there instead: `Alt+Space` then `n` / `p` (next / prev window).
+- **window keys** — no-prefix `Alt+h`/`Alt+l` cycles tmux windows on Termux too.
+  wwm only claims `Alt+Esc` (to quit), so those keys reach tmux. The prefix
+  (`Alt+Space` then `n` / `p`) still works as well.
 
-To land straight in tmux under pocketwl, run `tmux` in the `Alt+Return` terminal,
-or set `POCKETWL_TERMINAL='foot -e tmux' bash start` so every terminal opens into it.
+To land straight in tmux under wwm, run `tmux` in a `:Wwm term` window, or set
+`WWM_TERMINAL='foot -o csd.preferred=none -e tmux'` so every new terminal opens into it.
 
 ### Editors on the phone
 
@@ -300,7 +286,7 @@ prebuilt binaries — nothing builds, nothing crashes.** The price is emulation:
 bash ~/legenddots/termux/guix-proot-x86.sh                 # qemu + x86_64 rootfs + Guix + pull
 bash ~/legenddots/termux/guix-proot-x86.sh weather icecat  # now >0% (x86_64 has it)
 bash ~/legenddots/termux/guix-proot-x86.sh guix install icecat
-# then, from a terminal INSIDE pocketwl (termux/start):
+# then, from a terminal INSIDE wwm (termux/start):
 bash ~/legenddots/termux/guix-proot-x86.sh run -- icecat
 ```
 
@@ -323,7 +309,7 @@ so you're downloading binaries, not compiling.
 
 ## Genuine GNU IceCat via Guix (`icecat.sh`)
 
-A libre desktop browser running inside pocketwl. **Read this first — it's the
+A libre desktop browser running inside wwm. **Read this first — it's the
 honest situation, not a one-liner anyone can promise:**
 
 - **GNU IceCat has no aarch64 binary.** The FSF ships it x86_64-only; Debian,
@@ -338,8 +324,8 @@ honest situation, not a one-liner anyone can promise:**
 
 ```sh
 bash ~/legenddots/termux/icecat.sh          # set up proot + Guix + install icecat
-# then, from a terminal INSIDE pocketwl:
-bash ~/legenddots/termux/icecat.sh launch    # run IceCat, displayed in pocketwl
+# then, from a terminal INSIDE wwm:
+bash ~/legenddots/termux/icecat.sh launch    # run IceCat, displayed in wwm
 ```
 
 ### The honest caveats
@@ -361,7 +347,7 @@ bash ~/legenddots/termux/icecat.sh launch    # run IceCat, displayed in pocketwl
    now runs `guix weather icecat` first and **refuses** if it's 0% (override with
    `ICECAT_FORCE=1`, not recommended). On aarch64 this effectively means IceCat is
    off the table on-device; use lynx/w3m/eww instead.
-3. **Software rendering.** IceCat renders through pocketwl's llvmpipe path —
+3. **Software rendering.** IceCat renders through wwm's llvmpipe path —
    usable for reading, not smooth for video.
 
 ### Using Trisquel as the host instead
@@ -391,48 +377,44 @@ Guix-from-source-in-a-proot is the purist path and can be a yak-shave. The
 reliable free-software browser that works now is Debian's `firefox-esr` (DFSG-free,
 though not the IceCat brand) — it ships a prebuilt aarch64 binary and installs in
 one apt command. `firefox.sh` does the whole thing (Debian proot + install), and
-its `launch` subcommand runs it as a Wayland client in pocketwl, exactly like
+its `launch` subcommand runs it as a Wayland client in wwm, exactly like
 `icecat.sh`:
 
 ```sh
 bash ~/legenddots/termux/firefox.sh          # set up Debian proot + firefox-esr
-# then, from a terminal INSIDE pocketwl:
-bash ~/legenddots/termux/firefox.sh launch    # run Firefox ESR, displayed in pocketwl
+# then, from a terminal INSIDE wwm:
+bash ~/legenddots/termux/firefox.sh launch    # run Firefox ESR, displayed in wwm
 ```
 
 Setup also drops a **`firefox-esr` command** into Termux's `$PREFIX/bin`, so it
-shows up in **rofi** (`Alt+D`, `-show run`) and the fzf `launcher` — picking it
-runs `firefox.sh launch`. From a terminal inside pocketwl you can also just type
-`firefox-esr`. (Termux has no native Firefox package; this command is only that
-wrapper. Remove it with `rm "$PREFIX/bin/firefox-esr"`.)
+shows up in **rofi** (`:Wwm launcher` / `<leader>wd`, or `termux/rofi-launch`)
+and the fzf `launcher` — picking it runs `firefox.sh launch`. From a terminal
+inside wwm you can also just type `firefox-esr`. (Termux has no native Firefox
+package; this command is only that wrapper. Remove it with
+`rm "$PREFIX/bin/firefox-esr"`.)
 
 Override the base distro with `FIREFOX_DISTRO=...` if you keep firefox-esr in a
 different proot. Same software-rendering caveat as IceCat: fine for reading, not
 for video.
 
----
 
 ## The wlroots-version caveat (important)
 
 **wlroots does not promise a stable API** — struct fields and function
-signatures change between minor releases. `pocketwl.c` targets the **wlroots 0.18**
-API. Check what Termux ships:
+signatures change between minor releases. `wwm/wwm.c` targets the **wlroots 0.20**
+API, which is what Termux's x11-repo ships (0.20.2, with `x11` and `termuxgui`
+backends). Check what you have:
 
 ```sh
 pkg show wlroots | grep -i version
-pkg-config --modversion wlroots-0.18 2>/dev/null || pkg-config --list-all | grep wlroots
+pkg-config --modversion wlroots-0.20 2>/dev/null || pkg-config --list-all | grep wlroots
 ```
 
-- **0.18** → builds as-is.
-- **0.17 / 0.19** → the `Makefile` auto-detects the pkg-config name, but the
-  *source* may need small edits (a renamed field, a changed function arg). The
-  compiler errors point straight at them; the upstream `tinywl.c` for your exact
-  version is the reference to diff against
+- **0.20** → builds as-is.
+- Anything else → the *source* may need small edits (a renamed field, a changed
+  function arg). The compiler errors point straight at them; the upstream
+  `tinywl.c` for your exact version is the reference to diff against
   ([wlroots tinywl](https://gitlab.freedesktop.org/wlroots/wlroots/-/tree/master/tinywl)).
-
-This is the same honesty as the rest of this repo's from-scratch builds: it's a
-correct, complete compositor for the version it targets, but a moving-target
-dependency means a version bump can need a few lines of adjustment.
 
 ---
 
@@ -440,38 +422,12 @@ dependency means a version bump can need a few lines of adjustment.
 
 | File | What |
 |------|------|
-| `pocketwl.c` | the compositor (xdg-shell, cursor, keyboard, move/resize) |
-| `Makefile` | builds against Termux's wlroots (auto-detects the pkg-config name) |
-| `setup.sh` | installs Termux deps + builds |
-| `start` | launches Termux:X11 and runs pocketwl nested in it |
-| `icecat.sh` | sets up a proot + GNU Guix and installs genuine GNU IceCat (`launch` subcommand runs it in pocketwl) |
-| `firefox.sh` | sets up a Debian proot and installs Firefox ESR — the reliable browser path (`launch` runs it in pocketwl) |
-
----
-
-## Extending it
-
-pocketwl now does master–stack **tiling** (see `tile()` in `pocketwl.c`) on top of
-the tinywl skeleton — no bar or config file yet. Natural next steps, all in
-`pocketwl.c`:
-
-- **Swap/move windows**: promote the focused tile to master, or swap two tiles,
-  by reordering `server->toplevels` and calling `tile()` (add an `Alt+Shift+hjkl`).
-- **Workspaces**: multiple scene trees / toplevel lists, switched by a keybind.
-- **Layouts**: add a monocle/columns layout and toggle it (extend `tile()`).
-- **More keybindings**: extend `handle_keybinding()` — close window
-  (`wlr_xdg_toplevel_send_close`), workspaces (multiple scene trees), app launcher.
-- **Touch input**: Android is a touchscreen — handle `WLR_INPUT_DEVICE_TOUCH`
-  in `server_new_input` and wire `wlr_seat_touch_notify_*` (the big win over
-  plain tinywl for a phone).
-- **On-screen bar**: a `wlr_scene_rect` / text via a layer-shell client.
-
----
-
-## Rooted devices (alternative)
-
-With root you can grant Termux access to `/dev/dri/*` and drop Termux:X11
-entirely: run `start` without setting `DISPLAY` (so wlroots picks the DRM
-backend), and `chmod`/`chown` the DRM nodes to your Termux uid. That's outside
-this setup's scope, but pocketwl.c itself needs no changes — `wlr_backend_autocreate`
-handles both backends. You'll want `seatd` (or root) for input device access.
+| `../wwm/wwm.c` | the compositor (xdg-shell, popups, tiling, control socket) |
+| `../wwm/Makefile` | builds against wlroots 0.20 |
+| `../lua/wwm.lua` | `:Wwm` — Neovim talks to the compositor over the socket |
+| `setup.sh` | installs Termux deps and builds `wwm/` |
+| `start` | launches Termux:X11 and runs `nvim -c 'Wwm start'` nested in it |
+| `launcher` | fzf-in-foot fallback for `:Wwm launcher` |
+| `rofi-launch` | rofi helper that avoids layer-shell when nested in Termux:X11 |
+| `icecat.sh` | sets up a proot + GNU Guix and installs genuine GNU IceCat (`launch` runs it in wwm) |
+| `firefox.sh` | sets up a Debian proot and installs Firefox ESR (`launch` runs it in wwm) |
