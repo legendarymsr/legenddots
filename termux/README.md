@@ -10,7 +10,7 @@ ways, both using the wlroots 0.20.2 package from x11-repo (built with the
   path on unrooted Android, which has no DRM/KMS for a compositor to drive
   directly.
 - **Termux:GUI** — wlroots' `termuxgui` backend, which draws into an Android
-  window through the Termux:GUI app, with no X server. Needs that app installed.
+  window through the [Termux:GUI](https://github.com/termux/termux-gui) app, with no X server. Needs that app installed.
   Start with `WLR_BACKENDS=tgui nvim -c 'Wwm start'`.
 
 ```
@@ -33,7 +33,7 @@ A few things it does not do, so there are no surprises:
 - **No decorations and no mouse-drag move/resize.** Windows tile; `:Wwm full`
   (or `<leader>wf`) toggles fullscreen.
 
-On a Linux TTY (for example Yuki), skip the Android apps and run
+On a Linux TTY (for example gentoo), skip the Android apps and run
 `wwm -s 'foot -o csd.preferred=none nvim'` from the console.
 
 ---
@@ -45,7 +45,7 @@ On a Linux TTY (for example Yuki), skip the Android apps and run
    [github.com/termux/termux-x11](https://github.com/termux/termux-x11). The
    `termux-x11-nightly` Termux *package* only provides the `termux-x11` launcher
    command; the APK is the actual display server and must be installed separately.
-3. For the Termux:GUI path: the **Termux:GUI app**, and start with
+3. For the Termux:GUI path: the **[Termux:GUI](https://github.com/termux/termux-gui) app**, and start with
    `WLR_BACKENDS=tgui` as shown below.
 
 ---

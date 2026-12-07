@@ -413,7 +413,7 @@ for you. Then switch to the Termux:X11 app: foot opens with a second Neovim
 inside it, and every `:Wwm` command or key below works from that one (the first
 stays in Termux and works too).
 
-Termux:GUI, with no X server (needs the Termux:GUI app; Termux's wlroots 0.20.2
+Termux:GUI, with no X server (needs the [Termux:GUI](https://github.com/termux/termux-gui) app; Termux's wlroots 0.20.2
 ships a `termuxgui` backend):
 
 ```sh
