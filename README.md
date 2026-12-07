@@ -392,9 +392,9 @@ Quitting Neovim ends the WM; the other windows keep running untiled.
 ### Neovim as a Wayland compositor (`:Nwc`)
 
 NWC (Neovim Wayland Compositor) lives in `nwc/nwc.c`. It is a minimal wlroots
-compositor (about 570 lines of C, trimmed down from wlroots' *tinywl*): xdg-shell windows and popups (menus), master/stack
-tiling, click to focus, clipboard, no decorations, no mouse grabs. It has no keybindings
-of its own (bar `Alt+Esc` to quit); Neovim is the brain. The compositor listens on
+compositor (about 600 lines of C, trimmed down from wlroots' *tinywl*): xdg-shell windows and popups (menus), master/stack
+tiling, click to focus, clipboard, no decorations, no mouse grabs. It has a handful of
+Alt keys of its own that work in any window (below); Neovim does the rest. The compositor listens on
 a Unix socket (`$NWC_SOCK`, default `$XDG_RUNTIME_DIR/nwc.sock`, mode 0600) and
 `lua/nwc.lua` sends it one-line commands. Like `:Nx11wm`, nothing loads until you
 call `:Nwc`.
@@ -424,13 +424,34 @@ WLR_BACKENDS=tgui nvim -c 'Nwc start'
 On a Gentoo TTY run it straight, no Neovim needed first:
 `nwc -s 'foot -o csd.preferred=none nvim'`.
 
-Keys (normal mode, from any Neovim that can see `$NWC_SOCK`):
+Keys. The **Alt keys** are caught by the compositor itself, so they work from
+whichever window has focus (Firefox, foot, anything) and are not passed on to that
+window:
+
+| Key | Action |
+|-----|--------|
+| `Alt+j` / `Alt+k` | focus next / previous window |
+| `Alt+f` | toggle the focused window fullscreen |
+| `Alt+Shift+c` | close the focused window |
+| `Alt+Return` / `Alt+Shift+Return` | new terminal (`$NWC_TERMINAL`, else `foot -o csd.preferred=none`) |
+| `Alt+d` | launcher (`$NWC_LAUNCHER`, else fuzzel) |
+| `Alt+Esc` | quit the compositor |
+
+`Alt+h`, `Alt+l` and `Alt+Space` are deliberately left alone: tmux uses them
+(window cycling and the prefix), and they reach the focused window as usual.
+`:Nwc start` passes the terminal and launcher it picked to the compositor.
+
+The **Space keys** are Neovim maps (normal mode, from any Neovim that can see
+`$NWC_SOCK`). They only work while you are typing in Neovim, and they act on the
+window that is focused at that moment, which is that Neovim, so `<leader>wf`
+fullscreens Neovim itself. To fullscreen, close or switch to some other window
+use the Alt keys above.
 
 | Key | Command | Action |
 |-----|---------|--------|
 | `<leader>wj` / `<leader>wk` | `:Nwc next` / `:Nwc prev` | focus next / previous window |
-| `<leader>wc` | `:Nwc close` | close the focused window |
-| `<leader>wf` | `:Nwc full` | toggle the focused window fullscreen |
+| `<leader>wc` | `:Nwc close` | close this Neovim's window |
+| `<leader>wf` | `:Nwc full` | toggle this Neovim's window fullscreen |
 | `<leader>wt` | `:Nwc term` | new terminal (`$NWC_TERMINAL`, else `foot -o csd.preferred=none`) |
 | `<leader>wd` | `:Nwc launcher` | launcher (`$NWC_LAUNCHER`, else fuzzel/wofi/tofi-drun/bemenu-run) |
 | `<leader>wq` | `:Nwc stop` | quit the compositor |
@@ -524,7 +545,7 @@ On niri, **`Super+F`** launches `alacritty -e tmux new-session -- nvim -c Yazi`,
 
 > **Gentoo note:** `yazi` isn't in the main tree — it's `app-misc/yazi` in the **GURU** overlay (already enabled by `gentoo/setup`). `tmux` is `app-misc/tmux` in the main tree. Both are installed by the setup script.
 
-Runs on **Termux** too — the same config branches on `$TERMUX_VERSION` (falls back to `screen-256color`). `Alt+h`/`Alt+l` cycle windows there as well; nwc only claims `Alt+Esc`. Install/symlink steps: `termux/README.md` → *Editor & tmux*.
+Runs on **Termux** too — the same config branches on `$TERMUX_VERSION` (falls back to `screen-256color`). `Alt+h`/`Alt+l` cycle windows there as well; nwc leaves them (and `Alt+Space`) alone. Install/symlink steps: `termux/README.md` → *Editor & tmux*.
 
 ---
 

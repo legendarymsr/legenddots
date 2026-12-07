@@ -129,9 +129,10 @@ Next:
   2. Launch (Termux:X11):  bash $DIR/start   (then open the Termux:X11 app)
      Or (Termux:GUI):      WLR_BACKENDS=tgui nvim -c 'Nwc start'
 
-Keys (from Neovim, leader is Space): <leader>wj / wk focus next / prev ·
-  <leader>wc close · <leader>wf fullscreen · <leader>wt terminal ·
-  <leader>wd launcher · <leader>wq quit. Alt+Esc also quits the compositor.
+Keys, in any window: Alt+j / Alt+k focus next / prev · Alt+f fullscreen ·
+  Alt+Shift+c close · Alt+Return terminal · Alt+d launcher · Alt+Esc quit.
+  (From Neovim, leader is Space: <leader>wt terminal, <leader>wd launcher,
+  <leader>wq quit; those act on Neovim's own window.)
 MSG
 else
   warn "Build failed. If the errors are about wlr/* symbols, it's a wlroots"

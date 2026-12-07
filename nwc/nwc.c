@@ -1,7 +1,12 @@
 // nwc — Neovim Wayland Compositor: a minimal wlroots compositor, driven from Neovim over a socket.
 // Derived from wlroots' tinywl (CC0). Master/stack tiling, no decorations,
-// no mouse grabs. Alt+Esc quits; everything else is a text
-// command on $NWC_SOCK (see lua/nwc.lua):
+// no mouse grabs. A few Alt keys are handled here, in whichever window has
+// focus, and are not passed on to the client:
+//   Alt+j / Alt+k focus next / prev     Alt+f fullscreen     Alt+Shift+c close
+//   Alt+Return, Alt+Shift+Return terminal ($NWC_TERMINAL)    Alt+d launcher ($NWC_LAUNCHER)
+//   Alt+Esc quit
+// Alt+h, Alt+l and Alt+Space are left alone (tmux uses them). Everything else
+// is a text command on $NWC_SOCK (see lua/nwc.lua):
 //   focus next | focus prev | close | fullscreen | exec <cmd> | scale <n> | quit
 
 #define _GNU_SOURCE
@@ -156,18 +161,58 @@ static void kb_modifiers(struct wl_listener *l, void *data) {
 	wlr_seat_keyboard_notify_modifiers(S.seat, &k->wlr->modifiers);
 }
 
+static void close_focused(void) {
+	if (S.focus) wlr_xdg_toplevel_send_close(S.focus->xdg);
+}
+
+static void toggle_full(void) {
+	if (!S.focus) return;
+	S.focus->full = !S.focus->full;
+	arrange();
+}
+
+// Alt (and optionally Shift) + key, in any window. Returns 1 if it was ours.
+static int alt_key(xkb_keysym_t sym, uint32_t mods) {
+	const char *cmd;
+	int shift = mods & WLR_MODIFIER_SHIFT;
+	if (sym == XKB_KEY_Escape) wl_display_terminate(S.display);
+	else if (sym == XKB_KEY_Return) {
+		cmd = getenv("NWC_TERMINAL");
+		spawn(cmd && *cmd ? cmd : "foot -o csd.preferred=none");
+	}
+	else if (shift && sym == 'c') close_focused();
+	else if (shift) return 0;
+	else if (sym == 'j') cycle(1);
+	else if (sym == 'k') cycle(-1);
+	else if (sym == 'f') toggle_full();
+	else if (sym == 'd') {
+		cmd = getenv("NWC_LAUNCHER");
+		spawn(cmd && *cmd ? cmd : "fuzzel");
+	}
+	else return 0;
+	return 1;
+}
+
 static void kb_key(struct wl_listener *l, void *data) {
 	struct keyboard *k = wl_container_of(l, k, key);
 	struct wlr_keyboard_key_event *e = data;
-	const xkb_keysym_t *syms;
-	int n = xkb_state_key_get_syms(k->wlr->xkb_state, e->keycode + 8, &syms);
-	if (e->state == WL_KEYBOARD_KEY_STATE_PRESSED &&
-			(wlr_keyboard_get_modifiers(k->wlr) & WLR_MODIFIER_ALT))
+	static unsigned char eaten[32]; // keycodes whose press we took, so the release is dropped too
+	unsigned kc = e->keycode & 255;
+	if (e->state == WL_KEYBOARD_KEY_STATE_RELEASED && (eaten[kc / 8] & (1 << kc % 8))) {
+		eaten[kc / 8] &= ~(1 << kc % 8);
+		return;
+	}
+	uint32_t mods = wlr_keyboard_get_modifiers(k->wlr);
+	if (e->state == WL_KEYBOARD_KEY_STATE_PRESSED && (mods & WLR_MODIFIER_ALT) &&
+			!(mods & (WLR_MODIFIER_CTRL | WLR_MODIFIER_LOGO))) {
+		const xkb_keysym_t *syms;
+		int n = xkb_state_key_get_syms(k->wlr->xkb_state, e->keycode + 8, &syms);
 		for (int i = 0; i < n; i++)
-			if (syms[i] == XKB_KEY_Escape) {
-				wl_display_terminate(S.display);
+			if (alt_key(xkb_keysym_to_lower(syms[i]), mods)) {
+				eaten[kc / 8] |= 1 << kc % 8;
 				return;
 			}
+	}
 	wlr_seat_set_keyboard(S.seat, k->wlr);
 	wlr_seat_keyboard_notify_key(S.seat, e->time_msec, e->keycode, e->state);
 }
@@ -557,8 +602,8 @@ static void layout_change(struct wl_listener *l, void *data) {
 static void run(char *line) {
 	if (!strcmp(line, "focus next")) cycle(1);
 	else if (!strcmp(line, "focus prev")) cycle(-1);
-	else if (!strcmp(line, "close") && S.focus) wlr_xdg_toplevel_send_close(S.focus->xdg);
-	else if (!strcmp(line, "fullscreen") && S.focus) S.focus->full = !S.focus->full, arrange();
+	else if (!strcmp(line, "close")) close_focused();
+	else if (!strcmp(line, "fullscreen")) toggle_full();
 	else if (!strncmp(line, "exec ", 5)) spawn(line + 5);
 	else if (!strncmp(line, "scale ", 6)) {
 		float n = snap_scale(strtof(line + 6, NULL));

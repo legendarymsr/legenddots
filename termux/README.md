@@ -20,7 +20,7 @@ Wayland apps ──WAYLAND_DISPLAY──▶ nwc ──termuxgui────▶ T
 
 nwc is deliberately small: xdg-shell windows and popups (so application menus
 open), master/stack tiling, click to focus, a Unix-socket control channel, and
-almost no keybindings of its own (only `Alt+Esc` to quit). Neovim is the brain.
+a few Alt keys of its own that work in any window (see Keys). Neovim does the rest.
 A few things it does not do, so there are no surprises:
 
 - **No layer-shell.** Launchers that require it (fuzzel, wofi, and Termux's rofi
@@ -30,8 +30,8 @@ A few things it does not do, so there are no surprises:
   app as a Wayland client).
 - **No compositor-side touch mapping.** Finger input is whatever the backend
   already gives you (Termux:X11's pointer emulation still produces clicks).
-- **No decorations and no mouse-drag move/resize.** Windows tile; `:Nwc full`
-  (or `<leader>wf`) toggles fullscreen.
+- **No decorations and no mouse-drag move/resize.** Windows tile; `Alt+f`
+  toggles fullscreen on the focused window.
 
 On a Linux TTY (for example gentoo), skip the Android apps and run
 `nwc -s 'foot -o csd.preferred=none nvim'` from the console.
@@ -90,14 +90,31 @@ DISPLAY=:1 nvim -c 'Nwc start'
 
 ### Keys
 
-nwc itself only binds `Alt+Esc` (quit). Everything else is sent from Neovim
-over `$NWC_SOCK` (leader is Space):
+The **Alt keys** are handled by nwc itself, so they work from whichever window
+has focus and are not passed on to it:
+
+| Key | Action |
+|-----|--------|
+| `Alt+j` / `Alt+k` | focus next / previous window |
+| `Alt+f` | toggle the focused window fullscreen |
+| `Alt+Shift+c` | close the focused window |
+| `Alt+Return` / `Alt+Shift+Return` | new terminal (`$NWC_TERMINAL`, else `foot -o csd.preferred=none`) |
+| `Alt+d` | launcher (`$NWC_LAUNCHER`, else fuzzel) |
+| `Alt+Esc` | quit nwc |
+
+On the phone, `Alt` comes from the extra-keys row or a hardware keyboard. `Alt+h`,
+`Alt+l` and `Alt+Space` are not taken, so tmux keeps them.
+
+The **Space keys** are sent from Neovim over `$NWC_SOCK` (leader is Space). They
+only work while you are typing in Neovim and act on the window that is focused,
+which is that Neovim, so `<leader>wf` fullscreens Neovim, not Firefox. Use the Alt
+keys for other windows.
 
 | Key | Command | Action |
 |-----|---------|--------|
 | `<leader>wj` / `<leader>wk` | `:Nwc next` / `:Nwc prev` | focus next / previous window |
-| `<leader>wc` | `:Nwc close` | close the focused window |
-| `<leader>wf` | `:Nwc full` | toggle the focused window fullscreen |
+| `<leader>wc` | `:Nwc close` | close this Neovim's window |
+| `<leader>wf` | `:Nwc full` | toggle this Neovim's window fullscreen |
 | `<leader>wt` | `:Nwc term` | new terminal (`$NWC_TERMINAL`, else `foot -o csd.preferred=none`) |
 | `<leader>wd` | `:Nwc launcher` | launcher (`$NWC_LAUNCHER`, else fuzzel/wofi/tofi-drun/bemenu-run) |
 | `<leader>wq` | `:Nwc stop` | quit the compositor |
@@ -111,7 +128,7 @@ terminal with `NWC_TERMINAL=...`, or the launcher with `NWC_LAUNCHER=...`
 
 The first window is the *master* tile; later windows stack beside it on a
 landscape screen, or below it on a portrait one. One window fills the output.
-Closing a window reflows the rest. Fullscreen (`:Nwc full`, or a client's own
+Closing a window reflows the rest. Fullscreen (`Alt+f`, or a client's own
 request such as Firefox's `F11`) makes the focused window cover the output.
 
 wlroots' X11 backend would otherwise open a 1024×768 window. nwc reads the real
@@ -164,7 +181,7 @@ links are stable it's idempotent.
 - **prefix** — `Alt+Space`, same as desktop. Termux's extra-keys row has `Alt`
   (swipe it up if hidden).
 - **window keys** — no-prefix `Alt+h`/`Alt+l` cycles tmux windows on Termux too.
-  nwc only claims `Alt+Esc` (to quit), so those keys reach tmux. The prefix
+  nwc does not take `Alt+h`/`Alt+l`, so those keys reach tmux. The prefix
   (`Alt+Space` then `n` / `p`) still works as well.
 
 To land straight in tmux under nwc, run `tmux` in a `:Nwc term` window, or set

@@ -4,7 +4,8 @@
 -- opens foot with Neovim inside it; from then on Neovim sends one-line
 -- commands over a Unix socket (focus next, close, exec foot, ...) and the C
 -- side only draws. Inside the compositor $NWC_SOCK is set, so the Neovim in
--- foot (or any other) controls it with no setup.
+-- foot (or any other) controls it with no setup. A few Alt keys are caught by
+-- the compositor itself and work in any window (header of nwc/nwc.c).
 --
 -- Only loaded on :Nwc (init.lua defines a stub), so it costs nothing and
 -- can't break Neovim when there's no compositor.
@@ -90,7 +91,8 @@ function M.start(startup)
     startup = M.config.startup or (terminal() .. " nvim")
   end
   errs = {}
-  local env = { XDG_RUNTIME_DIR = rt, NWC_SOCK = sock }
+  -- the compositor's own Alt+Return / Alt+d use these
+  local env = { XDG_RUNTIME_DIR = rt, NWC_SOCK = sock, NWC_TERMINAL = terminal(), NWC_LAUNCHER = launcher() }
   local scale = M.config.scale or os.getenv("NWC_SCALE")
   if scale and scale ~= "" then env.NWC_SCALE = tostring(scale) end
   job = vim.fn.jobstart({ bin, "-s", startup }, {
@@ -113,7 +115,7 @@ function M.start(startup)
     job, sock = nil, nil
     return notify("can't run " .. bin, vim.log.levels.ERROR)
   end
-  notify("started on " .. sock .. " — on the phone, open the Termux:X11 app before :Nwc start so the screen size is right")
+  notify("started on " .. sock .. " — on the phone, open the Termux:X11 app before :Nwc start so the screen size is right. Alt+j/k/f/d/Return work in any window")
 end
 
 function M.stop()
