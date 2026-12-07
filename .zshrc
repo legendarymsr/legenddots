@@ -265,7 +265,7 @@ else
     alias nmap='sudo nmap'
 fi
 
-# st (Termux:X11 / :Xwm) — Termux's st is stock, with no Xresources support, so
+# st (Termux:X11 / :Nx11wm) — Termux's st is stock, with no Xresources support, so
 # give it the Termux Tokyo Night palette at runtime: OSC 4 sets colour N,
 # 10/11/12 set foreground/background/cursor. The font comes from `st -f`.
 if [[ $TERM == st* && -r ~/.termux/colors.properties ]]; then

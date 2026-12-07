@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# Start Termux:X11 and run wwm nested inside it, with Neovim as the brain.
+# Start Termux:X11 and run nwc nested inside it, with Neovim as the brain.
 # Unrooted Android has no DRM/KMS, so wlroots uses its X11 backend: because
-# DISPLAY points at the Termux:X11 server, wwm renders into an X11 window.
+# DISPLAY points at the Termux:X11 server, nwc renders into an X11 window.
 set -e
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$DIR/.." && pwd)"
 
-if ! make -C "$ROOT/wwm"; then
+if ! make -C "$ROOT/nwc"; then
   echo "build failed — run the full setup: bash $DIR/setup.sh" >&2
   exit 1
 fi
-# so :Wwm start finds the binary built in the repo
-export PATH="$ROOT/wwm:$PATH"
+# so :Nwc start finds the binary built in the repo
+export PATH="$ROOT/nwc:$PATH"
 
 # Wayland/X need a runtime dir; Termux sets $TMPDIR to $PREFIX/tmp.
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-${TMPDIR:-$PREFIX/tmp}}"
@@ -33,5 +33,5 @@ if ! pgrep -f "termux-x11 $DISPLAY_NUM" >/dev/null 2>&1; then
 fi
 
 export DISPLAY="$DISPLAY_NUM"
-echo ":: launching wwm via Neovim (open the Termux:X11 app to see it) ..."
-exec nvim -c 'Wwm start'
+echo ":: launching nwc via Neovim (open the Termux:X11 app first so the screen size is right) ..."
+exec nvim -c 'Nwc start'

@@ -438,10 +438,10 @@ if repo ~= "" and vim.fn.isdirectory(repo .. "/lua") == 1 then
 end
 require("fetch")
 
--- 8. XWM (Neovim as an X11 window manager — lua/xwm.lua)
--- Only stubs here: the module (and libX11) load on first :Xwm, so Neovim
+-- 8. NX11WM (Neovim X11 Window Manager — lua/nx11wm.lua)
+-- Only stubs here: the module (and libX11) load on first :Nx11wm, so Neovim
 -- without an X server never touches it.
-vim.api.nvim_create_user_command("Xwm", function(o) require("xwm").cmd(o.fargs) end, {
+vim.api.nvim_create_user_command("Nx11wm", function(o) require("nx11wm").cmd(o.fargs) end, {
   nargs = "*",
   desc = "X11 window manager: start|stop|status|next|prev|zoom|close|float|layout|view|send|nvim|term|spawn",
   complete = function(_, line)
@@ -450,14 +450,14 @@ vim.api.nvim_create_user_command("Xwm", function(o) require("xwm").cmd(o.fargs) 
       "view", "send", "nvim", "term", "spawn", "grow", "shrink" }
   end,
 })
-vim.api.nvim_create_user_command("XwmSpawn", function(o) require("xwm").cmd({ "spawn", o.args }) end, {
+vim.api.nvim_create_user_command("Nx11wmSpawn", function(o) require("nx11wm").cmd({ "spawn", o.args }) end, {
   nargs = "+", complete = "shellcmd", desc = "Run a program under the Neovim window manager",
 })
 
--- 9. WWM (Neovim as the brain of a wlroots Wayland compositor — wwm/, lua/wwm.lua)
--- Stubs again: nothing loads until :Wwm. Inside the compositor $WWM_SOCK is
+-- 9. NWC (Neovim Wayland Compositor — nwc/, lua/nwc.lua)
+-- Stubs again: nothing loads until :Nwc. Inside the compositor $NWC_SOCK is
 -- set, so the keys below work from the Neovim running in its foot window.
-vim.api.nvim_create_user_command("Wwm", function(o) require("wwm").cmd(o.fargs) end, {
+vim.api.nvim_create_user_command("Nwc", function(o) require("nwc").cmd(o.fargs) end, {
   nargs = "*",
   desc = "Wayland compositor: start|stop|status|next|prev|close|full|term|launcher|spawn|scale",
   complete = function(_, line)
@@ -465,9 +465,9 @@ vim.api.nvim_create_user_command("Wwm", function(o) require("wwm").cmd(o.fargs) 
     return { "start", "stop", "status", "next", "prev", "close", "full", "term", "launcher", "spawn", "scale" }
   end,
 })
-vim.api.nvim_create_user_command("WwmSpawn", function(o) require("wwm").cmd({ "spawn", o.args }) end, {
+vim.api.nvim_create_user_command("NwcSpawn", function(o) require("nwc").cmd({ "spawn", o.args }) end, {
   nargs = "+", complete = "shellcmd", desc = "Run a program under the Neovim Wayland compositor",
 })
 for key, sub in pairs({ j = "next", k = "prev", c = "close", f = "full", t = "term", d = "launcher", q = "stop" }) do
-  vim.keymap.set("n", "<leader>w" .. key, function() require("wwm").cmd({ sub }) end, { desc = "Wwm " .. sub })
+  vim.keymap.set("n", "<leader>w" .. key, function() require("nwc").cmd({ sub }) end, { desc = "Nwc " .. sub })
 end

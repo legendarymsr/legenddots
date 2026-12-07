@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# :Wwm launcher helper using rofi.
+# :Nwc launcher helper using rofi.
 #
 # Termux's rofi is built with Wayland support, so with WAYLAND_DISPLAY set it
 # tries to run as a Wayland client and demands the wlr-layer-shell protocol,
-# which wwm doesn't implement. So we hide WAYLAND_DISPLAY from rofi (forcing
-# its X11 backend, which renders on the Termux:X11 server wwm is nested in),
+# which nwc doesn't implement. So we hide WAYLAND_DISPLAY from rofi (forcing
+# its X11 backend, which renders on the Termux:X11 server nwc is nested in),
 # and re-inject WAYLAND_DISPLAY only for the command rofi launches — so the picked
-# app opens as a Wayland window inside wwm. Set WWM_LAUNCHER to this script.
+# app opens as a Wayland window inside nwc. Set NWC_LAUNCHER to this script.
 WL="${WAYLAND_DISPLAY:-wayland-0}"
 exec env -u WAYLAND_DISPLAY rofi -show run \
   -run-command "WAYLAND_DISPLAY=$WL {cmd}"

@@ -1,11 +1,11 @@
--- :Xwm — Neovim as an X11 tiling window manager (LuaJIT FFI → Xlib)
+-- :Nx11wm — NX11WM (Neovim X11 Window Manager): Neovim as an X11 tiling window manager (LuaJIT FFI → Xlib)
 --
--- Neovim runs in a terminal window (st/xterm/aterm); :Xwm start makes this
+-- Neovim runs in a terminal window (st/xterm/aterm); :Nx11wm start makes this
 -- Neovim the window manager of $DISPLAY. Master-stack tiling, click/keys to
 -- focus, 9 workspaces, Tokyo Night borders. Global keys are grabbed on the
 -- root window, so they work no matter which window has focus.
 --
--- Only loaded on :Xwm (init.lua defines a stub), so it costs nothing and
+-- Only loaded on :Nx11wm (init.lua defines a stub), so it costs nothing and
 -- can't break Neovim when there's no X server.
 
 local ffi = require("ffi")
@@ -123,7 +123,7 @@ local XA_ATOM, XA_WINDOW, XA_STRING = 4, 33, 31
 
 local M = {}
 
--- Defaults; override with require("xwm").setup({ ... }) before :Xwm start.
+-- Defaults; override with require("nx11wm").setup({ ... }) before :Nx11wm start.
 M.config = {
   mod = "Mod1",          -- Alt. "Mod4" for Super if your keyboard has one.
   border = 2,
@@ -131,8 +131,8 @@ M.config = {
   mfact = 0.55,          -- master area share
   layout = nil,          -- "tile" | "bstack" | "monocle"; nil = pick by screen shape
   workspaces = 9,
-  terminal = nil,        -- nil = $XWM_TERMINAL or the first of st/aterm/xterm/...
-  launcher = nil,        -- nil = $XWM_LAUNCHER or dmenu_run/rofi if installed
+  terminal = nil,        -- nil = $NX11WM_TERMINAL or the first of st/aterm/xterm/...
+  launcher = nil,        -- nil = $NX11WM_LAUNCHER or dmenu_run/rofi if installed
   -- st has no runtime config file, so the font goes on its command line
   -- (pkg install ttf-jetbrains-mono) and the colours are sent as escape
   -- codes (see theme_terminal below and the st block in .zshrc).
@@ -153,7 +153,7 @@ local X           -- the libX11 handle
 local S = nil     -- running state; nil when stopped
 
 local function notify(msg, lvl)
-  vim.schedule(function() vim.notify("xwm: " .. msg, lvl or vim.log.levels.INFO) end)
+  vim.schedule(function() vim.notify("nx11wm: " .. msg, lvl or vim.log.levels.INFO) end)
 end
 
 local function load_x11()
@@ -349,7 +349,7 @@ local function unmanage(w)
   arrange()
 end
 
--- ── actions (bound to keys and :Xwm subcommands) ─────────────────────────────
+-- ── actions (bound to keys and :Nx11wm subcommands) ─────────────────────────────
 
 local A = {}
 
@@ -479,12 +479,12 @@ function A.spawn(cmd)
   if not cmd or cmd == "" then return end
   vim.schedule(function()
     local id = vim.fn.jobstart({ vim.o.shell, "-c", cmd }, { detach = true })
-    if id <= 0 then vim.notify("xwm: could not run " .. cmd, vim.log.levels.ERROR) end
+    if id <= 0 then vim.notify("nx11wm: could not run " .. cmd, vim.log.levels.ERROR) end
   end)
 end
 
 function A.terminal()
-  local t = S.cfg.terminal or os.getenv("XWM_TERMINAL")
+  local t = S.cfg.terminal or os.getenv("NX11WM_TERMINAL")
     or first_exe({ "st", "aterm", "xterm", "alacritty", "kitty", "lxterminal", "xfce4-terminal" })
   if not t then return notify("no X terminal found (pkg install st)", vim.log.levels.WARN) end
   if t == "st" and S.cfg.st_font then t = "st -f " .. vim.fn.shellescape(S.cfg.st_font) end
@@ -492,7 +492,7 @@ function A.terminal()
 end
 
 function A.launcher()
-  local l = S.cfg.launcher or os.getenv("XWM_LAUNCHER") or first_exe({ "dmenu_run", "rofi -show run" })
+  local l = S.cfg.launcher or os.getenv("NX11WM_LAUNCHER") or first_exe({ "dmenu_run", "rofi -show run" })
   if not l then return notify("no launcher found (pkg install dmenu)", vim.log.levels.WARN) end
   A.spawn(l)
 end
@@ -742,7 +742,7 @@ function M.start()
   S.timer:start(200, 200, function() vim.schedule(drain) end)
   drain()
 
-  S.augroup = vim.api.nvim_create_augroup("Xwm", { clear = true })
+  S.augroup = vim.api.nvim_create_augroup("Nx11wm", { clear = true })
   vim.api.nvim_create_autocmd("VimLeavePre", { group = S.augroup, callback = function() M.stop(true) end })
   notify(("managing %s (%dx%d, %s, mod=%s)"):format(display, sw, sh, S.layout, cfg.mod))
 end
@@ -766,8 +766,8 @@ function M.stop(quiet)
 end
 
 function M.status()
-  if not S then return print("xwm: not running") end
-  local lines = { ("xwm: workspace %d, layout %s, master %.0f%%"):format(S.ws, S.layout, S.mfact * 100) }
+  if not S then return print("nx11wm: not running") end
+  local lines = { ("nx11wm: workspace %d, layout %s, master %.0f%%"):format(S.ws, S.layout, S.mfact * 100) }
   for _, c in ipairs(S.clients) do
     c.name = title(c.win)
     lines[#lines + 1] = ("  [%d] %s0x%x %s%s%s"):format(c.ws, c == S.sel[c.ws] and "*" or " ", c.win,
@@ -778,7 +778,7 @@ end
 
 M.running = function() return S ~= nil end
 
--- :Xwm <sub> [arg]
+-- :Nx11wm <sub> [arg]
 local SUB = {
   start = M.start, stop = function() M.stop() end, status = M.status,
   next = A.next, prev = A.prev, zoom = A.zoom, close = A.close, float = A.float,
@@ -794,7 +794,7 @@ function M.cmd(args)
   local f = SUB[sub]
   if not f then return notify("unknown subcommand " .. sub, vim.log.levels.WARN) end
   if sub ~= "start" and sub ~= "stop" and sub ~= "status" and not S then
-    return notify("not running — :Xwm start", vim.log.levels.WARN)
+    return notify("not running — :Nx11wm start", vim.log.levels.WARN)
   end
   f(table.concat(args, " ", 2))
   if S then drain() end

@@ -1,7 +1,7 @@
-// wwm — a minimal wlroots compositor, driven from Neovim over a socket.
+// nwc — Neovim Wayland Compositor: a minimal wlroots compositor, driven from Neovim over a socket.
 // Derived from wlroots' tinywl (CC0). Master/stack tiling, no decorations,
 // no mouse grabs. Alt+Esc quits; everything else is a text
-// command on $WWM_SOCK (see lua/wwm.lua):
+// command on $NWC_SOCK (see lua/nwc.lua):
 //   focus next | focus prev | close | fullscreen | exec <cmd> | scale <n> | quit
 
 #define _GNU_SOURCE
@@ -462,7 +462,7 @@ static void x_apply_size(int w, int h) {
 	if (w <= 0 || h <= 0 || (w == S.pw && h == S.ph)) return;
 	S.pw = w;
 	S.ph = h;
-	wlr_log(WLR_INFO, "wwm: output %dx%d, scale %.2f (logical %dx%d)",
+	wlr_log(WLR_INFO, "nwc: output %dx%d, scale %.2f (logical %dx%d)",
 		w, h, S.scale, (int)(w / S.scale), (int)(h / S.scale));
 	commit_outputs();
 }
@@ -485,7 +485,7 @@ static int on_xcb(int fd, uint32_t mask, void *data) {
 		if (w > 0 && h > 0) x_apply_size(w, h);
 	}
 	if (xcb_connection_has_error(S.xcb))
-		wlr_log(WLR_ERROR, "wwm: xcb connection lost");
+		wlr_log(WLR_ERROR, "nwc: xcb connection lost");
 	return 0;
 }
 
@@ -560,12 +560,12 @@ static void run(char *line) {
 		float n = snap_scale(strtof(line + 6, NULL));
 		if (n != S.scale) {
 			S.scale = n;
-			wlr_log(WLR_INFO, "wwm: scale %.2f", S.scale);
+			wlr_log(WLR_INFO, "nwc: scale %.2f", S.scale);
 			commit_outputs();
 		}
 	}
 	else if (!strcmp(line, "quit")) wl_display_terminate(S.display);
-	else wlr_log(WLR_ERROR, "wwm: unknown command '%s'", line);
+	else wlr_log(WLR_ERROR, "nwc: unknown command '%s'", line);
 }
 
 static int on_conn(int fd, uint32_t mask, void *data) {
@@ -594,9 +594,9 @@ static int on_accept(int fd, uint32_t mask, void *data) {
 
 static int listen_sock(void) {
 	struct sockaddr_un a = {.sun_family = AF_UNIX};
-	const char *dir = getenv("XDG_RUNTIME_DIR"), *env = getenv("WWM_SOCK");
+	const char *dir = getenv("XDG_RUNTIME_DIR"), *env = getenv("NWC_SOCK");
 	if (env) snprintf(S.sock, sizeof S.sock, "%s", env);
-	else snprintf(S.sock, sizeof S.sock, "%s/wwm.sock", dir ? dir : "/tmp");
+	else snprintf(S.sock, sizeof S.sock, "%s/nwc.sock", dir ? dir : "/tmp");
 	snprintf(a.sun_path, sizeof a.sun_path, "%s", S.sock);
 	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
 	mode_t old = umask(077); // only we may talk to it: it can exec
@@ -604,7 +604,7 @@ static int listen_sock(void) {
 	int bad = fd < 0 || bind(fd, (struct sockaddr *)&a, sizeof a) < 0 || listen(fd, 4) < 0;
 	umask(old);
 	if (bad) return -1;
-	setenv("WWM_SOCK", S.sock, 1);
+	setenv("NWC_SOCK", S.sock, 1);
 	wl_event_loop_add_fd(wl_display_get_event_loop(S.display), fd, WL_EVENT_READABLE, on_accept, NULL);
 	return 0;
 }
@@ -615,7 +615,7 @@ int main(int argc, char *argv[]) {
 	wlr_log_init(WLR_INFO, NULL);
 	char *startup = NULL;
 	if (argc == 3 && !strcmp(argv[1], "-s")) startup = argv[2];
-	else if (argc != 1) return fprintf(stderr, "usage: wwm [-s command]\n"), 1;
+	else if (argc != 1) return fprintf(stderr, "usage: nwc [-s command]\n"), 1;
 	signal(SIGCHLD, SIG_IGN); // reaped for us; spawn() restores it for children
 
 	S.display = wl_display_create();
@@ -637,11 +637,11 @@ int main(int argc, char *argv[]) {
 	x_init();
 	int mm_w = 0, mm_h = 0;
 	x_read(&S.pw, &S.ph, &mm_w, &mm_h);
-	const char *se = getenv("WWM_SCALE");
+	const char *se = getenv("NWC_SCALE");
 	if (se && *se) S.scale = snap_scale(strtof(se, NULL));
 	else S.scale = scale_from_mm(S.pw, S.ph, mm_w, mm_h);
-	wlr_log(WLR_INFO, "wwm: scale %.2f%s", S.scale,
-		(se && *se) ? " (WWM_SCALE)" : (mm_w > 0 ? " (from dpi)" : ""));
+	wlr_log(WLR_INFO, "nwc: scale %.2f%s", S.scale,
+		(se && *se) ? " (NWC_SCALE)" : (mm_w > 0 ? " (from dpi)" : ""));
 
 	S.layout = wlr_output_layout_create(S.display);
 	S.scene = wlr_scene_create();
@@ -676,7 +676,7 @@ int main(int argc, char *argv[]) {
 	setenv("WAYLAND_DISPLAY", name, 1);
 	if (startup) spawn(startup);
 
-	wlr_log(WLR_INFO, "wwm on WAYLAND_DISPLAY=%s, control socket %s", name, S.sock);
+	wlr_log(WLR_INFO, "nwc on WAYLAND_DISPLAY=%s, control socket %s", name, S.sock);
 	wl_display_run(S.display);
 
 	unlink(S.sock);

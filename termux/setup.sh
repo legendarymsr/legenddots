@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install native Termux dependencies and build wwm, the repo's wlroots compositor.
+# Install native Termux dependencies and build nwc, the repo's wlroots compositor.
 # Run inside Termux (not proot):  bash ~/legenddots/termux/setup.sh
 set -u
 
@@ -26,20 +26,20 @@ say "Installing toolchain + terminal + Termux:X11 launcher..."
 pkg install -y clang make pkg-config libxkbcommon foot termux-x11-nightly neovim \
   || warn "some of these failed — continuing; wlroots is the critical one below"
 
-# A Wayland launcher for :Wwm launcher. Which one is packaged varies across
+# A Wayland launcher for :Nwc launcher. Which one is packaged varies across
 # Termux mirrors (fuzzel is often absent), so install the first that resolves.
-say "Installing an app launcher (for :Wwm launcher / <leader>wd)..."
+say "Installing an app launcher (for :Nwc launcher / <leader>wd)..."
 GOTLAUNCHER=""
 # Prefer Wayland GUI launchers, then X11 ones (rofi/dmenu — they pop up on the
-# Termux:X11 server; the picked app still launches into wwm over Wayland).
+# Termux:X11 server; the picked app still launches into nwc over Wayland).
 for l in fuzzel wofi tofi bemenu rofi dmenu; do
   pkg install -y "$l" >/dev/null 2>&1 && { echo "   + $l"; GOTLAUNCHER=1; break; }
 done
 # Last resort: fzf terminal launcher (foot + fzf are always available in Termux).
 if [[ -z "$GOTLAUNCHER" ]]; then
   say "   no GUI launcher packaged here — installing fzf for the terminal fallback"
-  pkg install -y fzf >/dev/null 2>&1 && echo "   + fzf (:Wwm launcher → foot + fzf picker)" \
-    || warn "   fzf install failed — :Wwm launcher will warn if nothing is set"
+  pkg install -y fzf >/dev/null 2>&1 && echo "   + fzf (:Nwc launcher → foot + fzf picker)" \
+    || warn "   fzf install failed — :Nwc launcher will warn if nothing is set"
 fi
 
 # X11 dev/protocol packages: wlroots is built with the X11 backend (needed to
@@ -88,10 +88,10 @@ fi
 WLROOTS_VER=$(pkg-config --modversion "$WLROOTS_PC" 2>/dev/null || echo "?")
 say "Found $WLROOTS_PC (version $WLROOTS_VER)"
 case "$WLROOTS_VER" in
-  0.20*) : ;;  # what wwm.c targets
-  *) warn "wwm.c targets the wlroots 0.20 API; you have $WLROOTS_VER."
+  0.20*) : ;;  # what nwc.c targets
+  *) warn "nwc.c targets the wlroots 0.20 API; you have $WLROOTS_VER."
      warn "It may still build, or the compiler may flag a few renamed symbols."
-     warn "If it errors, diff wwm/wwm.c against upstream tinywl for $WLROOTS_VER"
+     warn "If it errors, diff nwc/nwc.c against upstream tinywl for $WLROOTS_VER"
      warn "  (gitlab.freedesktop.org/wlroots/wlroots, matching tag). See README." ;;
 esac
 
@@ -115,19 +115,19 @@ if [[ ! -f "$XML_DIR/stable/xdg-shell/xdg-shell.xml" ]]; then
 fi
 
 # ── 5. Build ──────────────────────────────────────────────────────────────────
-say "Building wwm..."
-make -C "$ROOT/wwm" clean >/dev/null 2>&1 || true
-if make -C "$ROOT/wwm"; then
+say "Building nwc..."
+make -C "$ROOT/nwc" clean >/dev/null 2>&1 || true
+if make -C "$ROOT/nwc"; then
   cat <<MSG
 
-:: Success — built: $ROOT/wwm/wwm
+:: Success — built: $ROOT/nwc/nwc
 
 Next:
   1. Install the *Termux:X11* app (the X server) from F-Droid or
      github.com/termux/termux-x11 — the package above is only the launcher.
      For the Termux:GUI backend instead, install the Termux:GUI app.
   2. Launch (Termux:X11):  bash $DIR/start   (then open the Termux:X11 app)
-     Or (Termux:GUI):      WLR_BACKENDS=tgui nvim -c 'Wwm start'
+     Or (Termux:GUI):      WLR_BACKENDS=tgui nvim -c 'Nwc start'
 
 Keys (from Neovim, leader is Space): <leader>wj / wk focus next / prev ·
   <leader>wc close · <leader>wf fullscreen · <leader>wt terminal ·
@@ -135,7 +135,7 @@ Keys (from Neovim, leader is Space): <leader>wj / wk focus next / prev ·
 MSG
 else
   warn "Build failed. If the errors are about wlr/* symbols, it's a wlroots"
-  warn "version mismatch ($WLROOTS_VER vs the 0.20 wwm.c targets)."
+  warn "version mismatch ($WLROOTS_VER vs the 0.20 nwc.c targets)."
   warn "Paste the first few compiler errors and I'll adapt the source."
   exit 1
 fi
@@ -151,7 +151,7 @@ elif [[ "${FIREFOX:-}" == "1" ]]; then
   BROWSER=f
 else
   echo ""
-  echo "Set up a browser now? (optional — both run in a proot inside wwm)"
+  echo "Set up a browser now? (optional — both run in a proot inside nwc)"
   echo "  [y] genuine GNU IceCat   (Guix — heavy/slow, may build from source)"
   echo "  [f] Firefox ESR          (Debian proot — DFSG-free, prebuilt, fast)"
   echo "  [N] skip"

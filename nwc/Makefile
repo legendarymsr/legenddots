@@ -1,4 +1,4 @@
-# wwm — build with `make`; install with `make install` (PREFIX=$HOME/.local ok).
+# nwc — build with `make`; install with `make install` (PREFIX=$HOME/.local ok).
 # Needs wlroots 0.20, wayland, xkbcommon, xcb, wayland-protocols.
 
 PREFIX ?= /usr/local
@@ -10,10 +10,10 @@ CFLAGS += -std=gnu11 -Os -Wall -Wextra -Wno-unused-parameter -DWLR_USE_UNSTABLE 
           $(shell pkg-config --cflags $(PKGS))
 LDLIBS += $(shell pkg-config --libs $(PKGS))
 
-all: wwm compile_flags.txt
+all: nwc compile_flags.txt
 
-wwm: wwm.c xdg-shell-protocol.h
-	$(CC) $(CFLAGS) -o $@ wwm.c $(LDLIBS)
+nwc: nwc.c xdg-shell-protocol.h
+	$(CC) $(CFLAGS) -o $@ nwc.c $(LDLIBS)
 
 xdg-shell-protocol.h:
 	$(SCANNER) server-header $(PROTO)/stable/xdg-shell/xdg-shell.xml $@
@@ -22,10 +22,10 @@ xdg-shell-protocol.h:
 compile_flags.txt: Makefile
 	printf '%s\n' $(CFLAGS) > $@
 
-install: wwm
-	install -Dm755 wwm $(DESTDIR)$(PREFIX)/bin/wwm
+install: nwc
+	install -Dm755 nwc $(DESTDIR)$(PREFIX)/bin/nwc
 
 clean:
-	rm -f wwm xdg-shell-protocol.h compile_flags.txt
+	rm -f nwc xdg-shell-protocol.h compile_flags.txt
 
 .PHONY: all install clean

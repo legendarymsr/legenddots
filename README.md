@@ -68,9 +68,9 @@ legenddots/
 │
 ├── init.lua                   Neovim config (lazy.nvim; yazi.nvim file manager)
 ├── lua/fetch.lua              :Fetch — Neovim sysinfo float
-├── lua/xwm.lua                :Xwm — Neovim as an X11 tiling window manager
-├── lua/wwm.lua                :Wwm — Neovim driving the wwm Wayland compositor
-├── wwm/                       wwm — a minimal wlroots compositor (wwm.c, Makefile)
+├── lua/nx11wm.lua             :Nx11wm — NX11WM (Neovim X11 Window Manager)
+├── lua/nwc.lua                :Nwc — NWC (Neovim Wayland Compositor)
+├── nwc/                       NWC — a minimal wlroots compositor (nwc.c, Makefile)
 ├── init.el                    Emacs config
 ├── alacritty.toml             Terminal (Tokyo Night, 95% opacity)
 ├── tmux.conf                  tmux (Tokyo Night, vi-mode, hjkl — mirrors nvim)
@@ -332,20 +332,21 @@ Install scripts symlink configs and back up any existing ones.
 Config lives in `init.lua` (lazy.nvim) and `modules/home/nixvim.nix` (NixVim declarative).
 `:Fetch` opens a fastfetch-style float with a config summary (`lua/fetch.lua`; `q` or `Esc` closes it).
 
-### Neovim as an X11 window manager (`:Xwm`)
+### Neovim as an X11 window manager (`:Nx11wm`)
 
-`lua/xwm.lua` turns Neovim into a tiling X11 window manager, written in Lua
-against Xlib through LuaJIT's FFI. No compiled helper: Neovim itself is the
-WM. It runs in a terminal window, makes that window the master tile, and
-tiles everything else you open around it. It only loads on `:Xwm`, so a
-normal Neovim without X never touches it.
+NX11WM (Neovim X11 Window Manager) lives in `lua/nx11wm.lua`. It turns Neovim
+into a tiling X11 window manager, written in Lua against Xlib through LuaJIT's
+FFI. No compiled helper: Neovim itself is the WM. It runs in a terminal
+window, makes that window the master tile, and tiles everything else you open
+around it. It only loads on `:Nx11wm`, so a normal Neovim without X never
+touches it.
 
 Termux (native, not proot), with the Termux:X11 app installed:
 
 ```sh
 pkg install x11-repo && pkg install termux-x11-nightly libx11 st ttf-jetbrains-mono ttf-nerd-fonts-symbols
 bash ~/legenddots/termux/dotfiles.sh   # links init.lua, lua/, .zshrc, ~/.termux/colors.properties
-termux-x11 :1 -xstartup "st -f 'JetBrains Mono:pixelsize=14:antialias=true:autohint=true' -e nvim -c 'Xwm start'"
+termux-x11 :1 -xstartup "st -f 'JetBrains Mono:pixelsize=14:antialias=true:autohint=true' -e nvim -c 'Nx11wm start'"
 ```
 
 Then switch to the Termux:X11 app.
@@ -354,21 +355,21 @@ Then switch to the Termux:X11 app.
 `config.h` = upstream defaults asking for Liberation Mono, which Termux
 doesn't ship), so `xrdb` can't configure it. Instead: the font is passed with
 `st -f` (above, and on every st that `Alt+Shift+Return` opens; change it with
-`require("xwm").setup({ st_font = "JetBrains Mono:pixelsize=18" })`), and the
+`require("nx11wm").setup({ st_font = "JetBrains Mono:pixelsize=18" })`), and the
 Tokyo Night colours come from `~/.termux/colors.properties` as escape codes
 st understands (OSC 4/10/11/12): `.zshrc` sends them for every shell in st,
-and `:Xwm start` sends them to Neovim's own st. Same palette as the Termux
+and `:Nx11wm start` sends them to Neovim's own st. Same palette as the Termux
 app, one file. On a desktop X session with no other
-WM, `xterm -e nvim -c 'Xwm start'` from your `.xinitrc` does the same.
+WM, `xterm -e nvim -c 'Nx11wm start'` from your `.xinitrc` does the same.
 
-Keys (modifier = `Alt`; Super with `require("xwm").setup({ mod = "Mod4" })`
-before `:Xwm start`). They're grabbed on the X root, so they work from any
+Keys (modifier = `Alt`; Super with `require("nx11wm").setup({ mod = "Mod4" })`
+before `:Nx11wm start`). They're grabbed on the X root, so they work from any
 window, including Neovim's own:
 
 | Key | Action |
 |-----|--------|
-| `Alt+Shift+Return` | new terminal (`$XWM_TERMINAL`, else st with the font above, aterm, xterm, …) |
-| `Alt+d` | launcher (`$XWM_LAUNCHER`, else `dmenu_run`/`rofi`) |
+| `Alt+Shift+Return` | new terminal (`$NX11WM_TERMINAL`, else st with the font above, aterm, xterm, …) |
+| `Alt+d` | launcher (`$NX11WM_LAUNCHER`, else `dmenu_run`/`rofi`) |
 | `Alt+j` / `Alt+k` | focus next / previous window |
 | `Alt+Shift+j` / `Alt+Shift+k` | move window down / up the stack |
 | `Alt+Return` | swap focused window with the master |
@@ -380,73 +381,73 @@ window, including Neovim's own:
 | `Alt+1`…`9` / `Alt+Shift+1`…`9` | view workspace / send window to it |
 | `Alt+Shift+e` | stop the WM (windows stay open) |
 
-Tapping or clicking a window also focuses it. Commands: `:Xwm start|stop|status`,
-`:Xwm next|prev|zoom|close|float|nvim|grow|shrink`, `:Xwm layout [tile|bstack|monocle]`,
-`:Xwm view N`, `:Xwm send N`, `:Xwm term`, `:XwmSpawn <command>`.
+Tapping or clicking a window also focuses it. Commands: `:Nx11wm start|stop|status`,
+`:Nx11wm next|prev|zoom|close|float|nvim|grow|shrink`, `:Nx11wm layout [tile|bstack|monocle]`,
+`:Nx11wm view N`, `:Nx11wm send N`, `:Nx11wm term`, `:Nx11wmSpawn <command>`.
 
 A portrait screen starts in `bstack` (master on top), a landscape one in
 `tile` (master on the left); rotating re-tiles. Dialogs float centred.
 Quitting Neovim ends the WM; the other windows keep running untiled.
 
-### Neovim as a Wayland compositor (`:Wwm`)
+### Neovim as a Wayland compositor (`:Nwc`)
 
-`wwm/wwm.c` is a minimal wlroots compositor (about 570 lines of C, trimmed
-down from wlroots' *tinywl*): xdg-shell windows and popups (menus), master/stack
+NWC (Neovim Wayland Compositor) lives in `nwc/nwc.c`. It is a minimal wlroots
+compositor (about 570 lines of C, trimmed down from wlroots' *tinywl*): xdg-shell windows and popups (menus), master/stack
 tiling, click to focus, clipboard, no decorations, no mouse grabs. It has no keybindings
 of its own (bar `Alt+Esc` to quit); Neovim is the brain. The compositor listens on
-a Unix socket (`$WWM_SOCK`, default `$XDG_RUNTIME_DIR/wwm.sock`, mode 0600) and
-`lua/wwm.lua` sends it one-line commands. Like `:Xwm`, nothing loads until you
-call `:Wwm`.
+a Unix socket (`$NWC_SOCK`, default `$XDG_RUNTIME_DIR/nwc.sock`, mode 0600) and
+`lua/nwc.lua` sends it one-line commands. Like `:Nx11wm`, nothing loads until you
+call `:Nwc`.
 
-Termux (native), with the Termux:X11 app. wwm opens as a window inside it:
+Termux (native), with the Termux:X11 app. nwc opens as a window inside it:
 
 ```sh
 pkg install x11-repo && pkg install wlroots clang make pkg-config wayland-protocols foot termux-x11-nightly
 bash ~/legenddots/termux/dotfiles.sh   # links init.lua and lua/
-make -C ~/legenddots/wwm install
+make -C ~/legenddots/nwc install
 termux-x11 :1 &
-DISPLAY=:1 nvim -c 'Wwm start'
+DISPLAY=:1 nvim -c 'Nwc start'
 ```
 
 Or `bash ~/legenddots/termux/start`, which starts Termux:X11 and that Neovim
 for you. Then switch to the Termux:X11 app: foot opens with a second Neovim
-inside it, and every `:Wwm` command or key below works from that one (the first
+inside it, and every `:Nwc` command or key below works from that one (the first
 stays in Termux and works too).
 
 Termux:GUI, with no X server (needs the [Termux:GUI](https://github.com/termux/termux-gui) app; Termux's wlroots 0.20.2
 ships a `termuxgui` backend):
 
 ```sh
-WLR_BACKENDS=tgui nvim -c 'Wwm start'
+WLR_BACKENDS=tgui nvim -c 'Nwc start'
 ```
 
 On a Gentoo TTY run it straight, no Neovim needed first:
-`wwm -s 'foot -o csd.preferred=none nvim'`.
+`nwc -s 'foot -o csd.preferred=none nvim'`.
 
-Keys (normal mode, from any Neovim that can see `$WWM_SOCK`):
+Keys (normal mode, from any Neovim that can see `$NWC_SOCK`):
 
 | Key | Command | Action |
 |-----|---------|--------|
-| `<leader>wj` / `<leader>wk` | `:Wwm next` / `:Wwm prev` | focus next / previous window |
-| `<leader>wc` | `:Wwm close` | close the focused window |
-| `<leader>wf` | `:Wwm full` | toggle the focused window fullscreen |
-| `<leader>wt` | `:Wwm term` | new terminal (`$WWM_TERMINAL`, else `foot -o csd.preferred=none`) |
-| `<leader>wd` | `:Wwm launcher` | launcher (`$WWM_LAUNCHER`, else fuzzel/wofi/tofi-drun/bemenu-run) |
-| `<leader>wq` | `:Wwm stop` | quit the compositor |
+| `<leader>wj` / `<leader>wk` | `:Nwc next` / `:Nwc prev` | focus next / previous window |
+| `<leader>wc` | `:Nwc close` | close the focused window |
+| `<leader>wf` | `:Nwc full` | toggle the focused window fullscreen |
+| `<leader>wt` | `:Nwc term` | new terminal (`$NWC_TERMINAL`, else `foot -o csd.preferred=none`) |
+| `<leader>wd` | `:Nwc launcher` | launcher (`$NWC_LAUNCHER`, else fuzzel/wofi/tofi-drun/bemenu-run) |
+| `<leader>wq` | `:Nwc stop` | quit the compositor |
 
-Also `:Wwm start [command]|status`, `:Wwm scale <n>`, and `:WwmSpawn <command>`.
-From Lua: `require("wwm").send("focus next")`. From a shell inside the
-compositor: `echo 'focus next' | nc -U "$WWM_SOCK"`. The socket takes one
+Also `:Nwc start [command]|status`, `:Nwc scale <n>`, and `:NwcSpawn <command>`.
+From Lua: `require("nwc").send("focus next")`. From a shell inside the
+compositor: `echo 'focus next' | nc -U "$NWC_SOCK"`. The socket takes one
 command per line: `focus next`, `focus prev`, `close`, `fullscreen`,
 `exec <command>`, `scale <n>`, `quit`.
 
-**Scale.** On a phone everything looks tiny at scale 1. Set `WWM_SCALE` before
+**Scale.** On a phone everything looks tiny at scale 1. Set `NWC_SCALE` before
 starting (try `2.5` on a ~1080p panel, or `3` if that's still small), or run
-`:Wwm scale 2.5` afterwards. If you don't set it, wwm uses the X screen's
+`:Nwc scale 2.5` afterwards. If you don't set it, nwc uses the X screen's
 physical size (dpi/96, rounded to a quarter) when that's available, otherwise 1.
-`require("wwm").setup({ scale = 2.5 })` before `:Wwm start` does the same.
+`require("nwc").setup({ scale = 2.5 })` before `:Nwc start` does the same.
 
-**Rotation.** On the X11 backend (Termux:X11) wwm watches the root window for
+**Rotation.** On the X11 backend (Termux:X11) nwc watches the root window for
 size changes (RandR / ConfigureNotify) and retile. Flip the phone to landscape
 and the master tile moves to the left; flip back and it goes to the top.
 
@@ -523,7 +524,7 @@ On niri, **`Super+F`** launches `alacritty -e tmux new-session -- nvim -c Yazi`,
 
 > **Gentoo note:** `yazi` isn't in the main tree — it's `app-misc/yazi` in the **GURU** overlay (already enabled by `gentoo/setup`). `tmux` is `app-misc/tmux` in the main tree. Both are installed by the setup script.
 
-Runs on **Termux** too — the same config branches on `$TERMUX_VERSION` (falls back to `screen-256color`). `Alt+h`/`Alt+l` cycle windows there as well; wwm only claims `Alt+Esc`. Install/symlink steps: `termux/README.md` → *Editor & tmux*.
+Runs on **Termux** too — the same config branches on `$TERMUX_VERSION` (falls back to `screen-256color`). `Alt+h`/`Alt+l` cycle windows there as well; nwc only claims `Alt+Esc`. Install/symlink steps: `termux/README.md` → *Editor & tmux*.
 
 ---
 

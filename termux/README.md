@@ -1,40 +1,40 @@
-# wwm on Termux
+# NWC on Termux
 
-[wwm](../wwm/wwm.c) is this repo's minimal [wlroots](https://gitlab.freedesktop.org/wlroots/wlroots)
-compositor, driven from Neovim (`:Wwm`, `lua/wwm.lua`). On Termux it runs in two
+[NWC](../nwc/nwc.c) (Neovim Wayland Compositor) is this repo's minimal [wlroots](https://gitlab.freedesktop.org/wlroots/wlroots)
+compositor, driven from Neovim (`:Nwc`, `lua/nwc.lua`). On Termux it runs in two
 ways, both using the wlroots 0.20.2 package from x11-repo (built with the
 `x11` and `termuxgui` backends):
 
-- **Termux:X11** — wlroots' X11 backend. When `DISPLAY` is set, wwm renders into
+- **Termux:X11** — wlroots' X11 backend. When `DISPLAY` is set, nwc renders into
   an X11 window that the Termux:X11 app puts on the screen. This is the usual
   path on unrooted Android, which has no DRM/KMS for a compositor to drive
   directly.
 - **Termux:GUI** — wlroots' `termuxgui` backend, which draws into an Android
   window through the [Termux:GUI](https://github.com/termux/termux-gui) app, with no X server. Needs that app installed.
-  Start with `WLR_BACKENDS=tgui nvim -c 'Wwm start'`.
+  Start with `WLR_BACKENDS=tgui nvim -c 'Nwc start'`.
 
 ```
-Wayland apps ──WAYLAND_DISPLAY──▶ wwm ──X11 backend──▶ Termux:X11 ──▶ screen
-Wayland apps ──WAYLAND_DISPLAY──▶ wwm ──termuxgui────▶ Termux:GUI ──▶ screen
+Wayland apps ──WAYLAND_DISPLAY──▶ nwc ──X11 backend──▶ Termux:X11 ──▶ screen
+Wayland apps ──WAYLAND_DISPLAY──▶ nwc ──termuxgui────▶ Termux:GUI ──▶ screen
 ```
 
-wwm is deliberately small: xdg-shell windows and popups (so application menus
+nwc is deliberately small: xdg-shell windows and popups (so application menus
 open), master/stack tiling, click to focus, a Unix-socket control channel, and
 almost no keybindings of its own (only `Alt+Esc` to quit). Neovim is the brain.
 A few things it does not do, so there are no surprises:
 
 - **No layer-shell.** Launchers that require it (fuzzel, wofi, and Termux's rofi
-  in Wayland mode) won't appear as an overlay. Use `:Wwm launcher` with a
+  in Wayland mode) won't appear as an overlay. Use `:Nwc launcher` with a
   launcher that can run as an xdg-shell window, or `termux/rofi-launch` (it
   forces rofi onto X11 when nested in Termux:X11 and still starts the picked
   app as a Wayland client).
 - **No compositor-side touch mapping.** Finger input is whatever the backend
   already gives you (Termux:X11's pointer emulation still produces clicks).
-- **No decorations and no mouse-drag move/resize.** Windows tile; `:Wwm full`
+- **No decorations and no mouse-drag move/resize.** Windows tile; `:Nwc full`
   (or `<leader>wf`) toggles fullscreen.
 
 On a Linux TTY (for example gentoo), skip the Android apps and run
-`wwm -s 'foot -o csd.preferred=none nvim'` from the console.
+`nwc -s 'foot -o csd.preferred=none nvim'` from the console.
 
 ---
 
@@ -56,8 +56,8 @@ On a Linux TTY (for example gentoo), skip the Android apps and run
 # in Termux
 pkg install git
 git clone https://github.com/legendarymsr/legenddots ~/legenddots
-bash ~/legenddots/termux/setup.sh     # installs deps, builds wwm/
-bash ~/legenddots/termux/start        # starts Termux:X11 + nvim -c 'Wwm start'
+bash ~/legenddots/termux/setup.sh     # installs deps, builds nwc/
+bash ~/legenddots/termux/start        # starts Termux:X11 + nvim -c 'Nwc start'
 ```
 
 > **`E: Unable to locate package wlroots` / `foot`?** Those live in Termux's
@@ -71,58 +71,58 @@ bash ~/legenddots/termux/start        # starts Termux:X11 + nvim -c 'Wwm start'
 > your mirror is stale: run `termux-change-repo`, pick a fresh mirror, then retry.
 
 Then switch to the **Termux:X11 app** to see the compositor. foot opens with
-Neovim inside it; `:Wwm` commands and the keys below work from that Neovim.
+Neovim inside it; `:Nwc` commands and the keys below work from that Neovim.
 
 **Termux:GUI** instead of Termux:X11:
 
 ```sh
 bash ~/legenddots/termux/setup.sh     # same build
-WLR_BACKENDS=tgui nvim -c 'Wwm start'
+WLR_BACKENDS=tgui nvim -c 'Nwc start'
 ```
 
 Or by hand on Termux:X11, without `start`:
 
 ```sh
-make -C ~/legenddots/wwm
+make -C ~/legenddots/nwc
 termux-x11 :1 &
-DISPLAY=:1 nvim -c 'Wwm start'
+DISPLAY=:1 nvim -c 'Nwc start'
 ```
 
 ### Keys
 
-wwm itself only binds `Alt+Esc` (quit). Everything else is sent from Neovim
-over `$WWM_SOCK` (leader is Space):
+nwc itself only binds `Alt+Esc` (quit). Everything else is sent from Neovim
+over `$NWC_SOCK` (leader is Space):
 
 | Key | Command | Action |
 |-----|---------|--------|
-| `<leader>wj` / `<leader>wk` | `:Wwm next` / `:Wwm prev` | focus next / previous window |
-| `<leader>wc` | `:Wwm close` | close the focused window |
-| `<leader>wf` | `:Wwm full` | toggle the focused window fullscreen |
-| `<leader>wt` | `:Wwm term` | new terminal (`$WWM_TERMINAL`, else `foot -o csd.preferred=none`) |
-| `<leader>wd` | `:Wwm launcher` | launcher (`$WWM_LAUNCHER`, else fuzzel/wofi/tofi-drun/bemenu-run) |
-| `<leader>wq` | `:Wwm stop` | quit the compositor |
+| `<leader>wj` / `<leader>wk` | `:Nwc next` / `:Nwc prev` | focus next / previous window |
+| `<leader>wc` | `:Nwc close` | close the focused window |
+| `<leader>wf` | `:Nwc full` | toggle the focused window fullscreen |
+| `<leader>wt` | `:Nwc term` | new terminal (`$NWC_TERMINAL`, else `foot -o csd.preferred=none`) |
+| `<leader>wd` | `:Nwc launcher` | launcher (`$NWC_LAUNCHER`, else fuzzel/wofi/tofi-drun/bemenu-run) |
+| `<leader>wq` | `:Nwc stop` | quit the compositor |
 
-Also `:Wwm start [command]|status` and `:WwmSpawn <command>`. From a shell
-inside the compositor: `echo 'focus next' | nc -U "$WWM_SOCK"`. Change the
-terminal with `WWM_TERMINAL=...`, or the launcher with `WWM_LAUNCHER=...`
+Also `:Nwc start [command]|status` and `:NwcSpawn <command>`. From a shell
+inside the compositor: `echo 'focus next' | nc -U "$NWC_SOCK"`. Change the
+terminal with `NWC_TERMINAL=...`, or the launcher with `NWC_LAUNCHER=...`
 (for rofi under Termux:X11, point it at `termux/rofi-launch`).
 
 ### Tiling and sizing
 
 The first window is the *master* tile; later windows stack beside it on a
 landscape screen, or below it on a portrait one. One window fills the output.
-Closing a window reflows the rest. Fullscreen (`:Wwm full`, or a client's own
+Closing a window reflows the rest. Fullscreen (`:Nwc full`, or a client's own
 request such as Firefox's `F11`) makes the focused window cover the output.
 
-wlroots' X11 backend would otherwise open a 1024×768 window. wwm reads the real
+wlroots' X11 backend would otherwise open a 1024×768 window. nwc reads the real
 Termux:X11 screen size over xcb and sets a matching mode, so it fills the
 canvas, and it follows later size changes (rotate the phone and it retiles).
 On the Termux:GUI path there is no `DISPLAY`, so it uses the backend's
 preferred mode.
 
 **Scale.** At scale 1 a 1080p phone makes everything tiny. Start with
-`WWM_SCALE=2.5 DISPLAY=:1 nvim -c 'Wwm start'` (or `3` if that's still small),
-or run `:Wwm scale 2.5` once it's up. If `WWM_SCALE` isn't set, wwm uses the
+`NWC_SCALE=2.5 DISPLAY=:1 nvim -c 'Nwc start'` (or `3` if that's still small),
+or run `:Nwc scale 2.5` once it's up. If `NWC_SCALE` isn't set, nwc uses the
 X screen's physical size when that's available, otherwise 1.
 
 ---
@@ -164,11 +164,11 @@ links are stable it's idempotent.
 - **prefix** — `Alt+Space`, same as desktop. Termux's extra-keys row has `Alt`
   (swipe it up if hidden).
 - **window keys** — no-prefix `Alt+h`/`Alt+l` cycles tmux windows on Termux too.
-  wwm only claims `Alt+Esc` (to quit), so those keys reach tmux. The prefix
+  nwc only claims `Alt+Esc` (to quit), so those keys reach tmux. The prefix
   (`Alt+Space` then `n` / `p`) still works as well.
 
-To land straight in tmux under wwm, run `tmux` in a `:Wwm term` window, or set
-`WWM_TERMINAL='foot -o csd.preferred=none -e tmux'` so every new terminal opens into it.
+To land straight in tmux under nwc, run `tmux` in a `:Nwc term` window, or set
+`NWC_TERMINAL='foot -o csd.preferred=none -e tmux'` so every new terminal opens into it.
 
 ### Editors on the phone
 
@@ -292,7 +292,7 @@ prebuilt binaries — nothing builds, nothing crashes.** The price is emulation:
 bash ~/legenddots/termux/guix-proot-x86.sh                 # qemu + x86_64 rootfs + Guix + pull
 bash ~/legenddots/termux/guix-proot-x86.sh weather icecat  # now >0% (x86_64 has it)
 bash ~/legenddots/termux/guix-proot-x86.sh guix install icecat
-# then, from a terminal INSIDE wwm (termux/start):
+# then, from a terminal INSIDE nwc (termux/start):
 bash ~/legenddots/termux/guix-proot-x86.sh run -- icecat
 ```
 
@@ -315,7 +315,7 @@ so you're downloading binaries, not compiling.
 
 ## Genuine GNU IceCat via Guix (`icecat.sh`)
 
-A libre desktop browser running inside wwm. **Read this first — it's the
+A libre desktop browser running inside nwc. **Read this first — it's the
 honest situation, not a one-liner anyone can promise:**
 
 - **GNU IceCat has no aarch64 binary.** The FSF ships it x86_64-only; Debian,
@@ -330,8 +330,8 @@ honest situation, not a one-liner anyone can promise:**
 
 ```sh
 bash ~/legenddots/termux/icecat.sh          # set up proot + Guix + install icecat
-# then, from a terminal INSIDE wwm:
-bash ~/legenddots/termux/icecat.sh launch    # run IceCat, displayed in wwm
+# then, from a terminal INSIDE nwc:
+bash ~/legenddots/termux/icecat.sh launch    # run IceCat, displayed in nwc
 ```
 
 ### The honest caveats
@@ -353,7 +353,7 @@ bash ~/legenddots/termux/icecat.sh launch    # run IceCat, displayed in wwm
    now runs `guix weather icecat` first and **refuses** if it's 0% (override with
    `ICECAT_FORCE=1`, not recommended). On aarch64 this effectively means IceCat is
    off the table on-device; use lynx/w3m/eww instead.
-3. **Software rendering.** IceCat renders through wwm's llvmpipe path —
+3. **Software rendering.** IceCat renders through nwc's llvmpipe path —
    usable for reading, not smooth for video.
 
 ### Using Trisquel as the host instead
@@ -383,19 +383,19 @@ Guix-from-source-in-a-proot is the purist path and can be a yak-shave. The
 reliable free-software browser that works now is Debian's `firefox-esr` (DFSG-free,
 though not the IceCat brand) — it ships a prebuilt aarch64 binary and installs in
 one apt command. `firefox.sh` does the whole thing (Debian proot + install), and
-its `launch` subcommand runs it as a Wayland client in wwm, exactly like
+its `launch` subcommand runs it as a Wayland client in nwc, exactly like
 `icecat.sh`:
 
 ```sh
 bash ~/legenddots/termux/firefox.sh          # set up Debian proot + firefox-esr
-# then, from a terminal INSIDE wwm:
-bash ~/legenddots/termux/firefox.sh launch    # run Firefox ESR, displayed in wwm
+# then, from a terminal INSIDE nwc:
+bash ~/legenddots/termux/firefox.sh launch    # run Firefox ESR, displayed in nwc
 ```
 
 Setup also drops a **`firefox-esr` command** into Termux's `$PREFIX/bin`, so it
-shows up in **rofi** (`:Wwm launcher` / `<leader>wd`, or `termux/rofi-launch`)
+shows up in **rofi** (`:Nwc launcher` / `<leader>wd`, or `termux/rofi-launch`)
 and the fzf `launcher` — picking it runs `firefox.sh launch`. From a terminal
-inside wwm you can also just type `firefox-esr`. (Termux has no native Firefox
+inside nwc you can also just type `firefox-esr`. (Termux has no native Firefox
 package; this command is only that wrapper. Remove it with
 `rm "$PREFIX/bin/firefox-esr"`.)
 
@@ -407,7 +407,7 @@ for video.
 ## The wlroots-version caveat (important)
 
 **wlroots does not promise a stable API** — struct fields and function
-signatures change between minor releases. `wwm/wwm.c` targets the **wlroots 0.20**
+signatures change between minor releases. `nwc/nwc.c` targets the **wlroots 0.20**
 API, which is what Termux's x11-repo ships (0.20.2, with `x11` and `termuxgui`
 backends). Check what you have:
 
@@ -428,12 +428,12 @@ pkg-config --modversion wlroots-0.20 2>/dev/null || pkg-config --list-all | grep
 
 | File | What |
 |------|------|
-| `../wwm/wwm.c` | the compositor (xdg-shell, popups, tiling, control socket) |
-| `../wwm/Makefile` | builds against wlroots 0.20 |
-| `../lua/wwm.lua` | `:Wwm` — Neovim talks to the compositor over the socket |
-| `setup.sh` | installs Termux deps and builds `wwm/` |
-| `start` | launches Termux:X11 and runs `nvim -c 'Wwm start'` nested in it |
-| `launcher` | fzf-in-foot fallback for `:Wwm launcher` |
+| `../nwc/nwc.c` | the compositor (xdg-shell, popups, tiling, control socket) |
+| `../nwc/Makefile` | builds against wlroots 0.20 |
+| `../lua/nwc.lua` | `:Nwc` — Neovim talks to the compositor over the socket |
+| `setup.sh` | installs Termux deps and builds `nwc/` |
+| `start` | launches Termux:X11 and runs `nvim -c 'Nwc start'` nested in it |
+| `launcher` | fzf-in-foot fallback for `:Nwc launcher` |
 | `rofi-launch` | rofi helper that avoids layer-shell when nested in Termux:X11 |
-| `icecat.sh` | sets up a proot + GNU Guix and installs genuine GNU IceCat (`launch` runs it in wwm) |
-| `firefox.sh` | sets up a Debian proot and installs Firefox ESR (`launch` runs it in wwm) |
+| `icecat.sh` | sets up a proot + GNU Guix and installs genuine GNU IceCat (`launch` runs it in nwc) |
+| `firefox.sh` | sets up a Debian proot and installs Firefox ESR (`launch` runs it in nwc) |

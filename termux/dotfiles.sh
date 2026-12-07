@@ -7,7 +7,7 @@
 # Links the editor/multiplexer configs that make sense on the phone:
 #   .zshrc                       -> ~/.zshrc                          (zsh config)
 #   init.lua                     -> ~/.config/nvim/init.lua           (Neovim)
-#   lua/                         -> ~/.config/nvim/lua                (:Fetch, :Xwm, :Wwm)
+#   lua/                         -> ~/.config/nvim/lua                (:Fetch, :Nx11wm, :Nwc)
 #   tmux.conf                    -> ~/.config/tmux/tmux.conf          (tmux 3.1+)
 #   suckless/screen/screenrc     -> ~/.screenrc                        (GNU Screen)
 #   suckless/vis/visrc.lua       -> ~/.config/vis/visrc.lua            (vis: Lua, no VimL)

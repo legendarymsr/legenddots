@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# fallback app launcher for wwm — for when Termux has no Wayland GUI launcher
+# fallback app launcher for nwc — for when Termux has no Wayland GUI launcher
 # (fuzzel/wofi/tofi/bemenu). Uses tools Termux always has: foot + fzf.
 #
 # It is meant to be run INSIDE a terminal: `foot -e bash .../launcher`. It lists
 # every executable on PATH, lets you fuzzy-pick one, launches it detached (so it
-# becomes its own wwm window), and closes the terminal.
+# becomes its own nwc window), and closes the terminal.
 set -u
 
 if ! command -v fzf >/dev/null 2>&1; then
