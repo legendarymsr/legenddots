@@ -34,6 +34,7 @@
 #include <wlr/types/wlr_viewporter.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/types/wlr_xcursor_manager.h>
+#include <wlr/util/edges.h>
 #include <wlr/util/log.h>
 #include <xcb/randr.h>
 #include <xcb/xcb.h>
@@ -107,6 +108,9 @@ static void arrange(void) {
 		i++;
 		wlr_scene_node_set_position(&t->tree->node, r.x, r.y);
 		wlr_xdg_toplevel_set_fullscreen(t->xdg, t->full);
+		// tiled: fill the tile exactly (foot would otherwise snap to whole cells)
+		wlr_xdg_toplevel_set_tiled(t->xdg, t->full ? WLR_EDGE_NONE :
+			WLR_EDGE_TOP | WLR_EDGE_BOTTOM | WLR_EDGE_LEFT | WLR_EDGE_RIGHT);
 		wlr_xdg_toplevel_set_size(t->xdg, r.width, r.height);
 	}
 }
