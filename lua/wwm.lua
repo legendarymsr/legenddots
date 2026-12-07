@@ -18,6 +18,7 @@ M.config = {
   launcher = nil,        -- nil = $WWM_LAUNCHER or fuzzel/wofi/tofi-drun/bemenu-run if installed
   startup = nil,         -- first window; nil = a terminal running nvim
   sock = nil,            -- nil = $XDG_RUNTIME_DIR/wwm.sock
+  scale = nil,           -- nil = $WWM_SCALE; output scale (e.g. 2 or 2.5)
 }
 
 local job, errs, sock
@@ -89,8 +90,11 @@ function M.start(startup)
     startup = M.config.startup or (terminal() .. " nvim")
   end
   errs = {}
+  local env = { XDG_RUNTIME_DIR = rt, WWM_SOCK = sock }
+  local scale = M.config.scale or os.getenv("WWM_SCALE")
+  if scale and scale ~= "" then env.WWM_SCALE = tostring(scale) end
   job = vim.fn.jobstart({ bin, "-s", startup }, {
-    env = { XDG_RUNTIME_DIR = rt, WWM_SOCK = sock },
+    env = env,
     on_stderr = function(_, data)
       for _, l in ipairs(data) do
         if l ~= "" then errs[#errs + 1] = l end
@@ -139,6 +143,11 @@ local SUB = {
   spawn = function(c)
     if c == "" then return notify("spawn what?", vim.log.levels.WARN) end
     M.send("exec " .. c)
+  end,
+  scale = function(c)
+    local n = tonumber(c)
+    if not n or n < 1 then return notify("scale needs a number >= 1 (e.g. 2 or 2.5)", vim.log.levels.WARN) end
+    M.send("scale " .. n)
   end,
 }
 M.subcommands = vim.tbl_keys(SUB)

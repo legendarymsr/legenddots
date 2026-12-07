@@ -116,8 +116,14 @@ request such as Firefox's `F11`) makes the focused window cover the output.
 
 wlroots' X11 backend would otherwise open a 1024×768 window. wwm reads the real
 Termux:X11 screen size over xcb and sets a matching mode, so it fills the
-canvas. On the Termux:GUI path there is no `DISPLAY`, so it uses the backend's
+canvas, and it follows later size changes (rotate the phone and it retiles).
+On the Termux:GUI path there is no `DISPLAY`, so it uses the backend's
 preferred mode.
+
+**Scale.** At scale 1 a 1080p phone makes everything tiny. Start with
+`WWM_SCALE=2.5 DISPLAY=:1 nvim -c 'Wwm start'` (or `3` if that's still small),
+or run `:Wwm scale 2.5` once it's up. If `WWM_SCALE` isn't set, wwm uses the
+X screen's physical size when that's available, otherwise 1.
 
 ---
 

@@ -2,7 +2,7 @@
 // Derived from wlroots' tinywl (CC0). Master/stack tiling, no decorations,
 // no mouse grabs. Alt+Esc quits; everything else is a text
 // command on $WWM_SOCK (see lua/wwm.lua):
-//   focus next | focus prev | close | fullscreen | exec <cmd> | quit
+//   focus next | focus prev | close | fullscreen | exec <cmd> | scale <n> | quit
 
 #define _GNU_SOURCE
 #include <errno.h>
@@ -30,9 +30,12 @@
 #include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_subcompositor.h>
-#include <wlr/types/wlr_xcursor_manager.h>
+#include <wlr/types/wlr_fractional_scale_v1.h>
+#include <wlr/types/wlr_viewporter.h>
 #include <wlr/types/wlr_xdg_shell.h>
+#include <wlr/types/wlr_xcursor_manager.h>
 #include <wlr/util/log.h>
+#include <xcb/randr.h>
 #include <xcb/xcb.h>
 #include <xkbcommon/xkbcommon.h>
 
@@ -45,6 +48,7 @@ struct toplevel {
 };
 
 struct output {
+	struct wl_list link;
 	struct wlr_output *wlr;
 	struct wl_listener frame, request_state, destroy;
 };
@@ -66,9 +70,13 @@ static struct {
 	struct wlr_cursor *cursor;
 	struct wlr_xcursor_manager *xcursor;
 	struct wlr_seat *seat;
-	struct wl_list toplevels;
+	struct wl_list toplevels, outputs;
 	struct toplevel *focus;
-	int outputs;
+	float scale;
+	int pw, ph; // last X/root or output size, in pixels
+	xcb_connection_t *xcb;
+	xcb_window_t xroot;
+	uint8_t randr_base; // 0 if no RandR
 	char sock[108];
 	struct wl_listener new_output, new_toplevel, new_popup, layout_change, new_input,
 		motion, motion_abs, button, axis, frame, set_cursor, set_selection;
@@ -101,6 +109,12 @@ static void arrange(void) {
 		wlr_xdg_toplevel_set_fullscreen(t->xdg, t->full);
 		wlr_xdg_toplevel_set_size(t->xdg, r.width, r.height);
 	}
+}
+
+static void notify_scales(void) {
+	struct toplevel *t;
+	wl_list_for_each(t, &S.toplevels, link)
+		wlr_fractional_scale_v1_notify_scale(t->xdg->base->surface, S.scale);
 }
 
 static void focus(struct toplevel *t) {
@@ -274,6 +288,7 @@ static void tl_unmap(struct wl_listener *l, void *data) {
 
 static void tl_commit(struct wl_listener *l, void *data) {
 	struct toplevel *t = wl_container_of(l, t, commit);
+	wlr_fractional_scale_v1_notify_scale(t->xdg->base->surface, S.scale);
 	if (t->xdg->base->initial_commit) wlr_xdg_toplevel_set_size(t->xdg, 0, 0);
 }
 
@@ -341,6 +356,7 @@ static void popup_unconstrain(struct wlr_xdg_popup *xdg) {
 
 static void popup_commit(struct wl_listener *l, void *data) {
 	struct popup *p = wl_container_of(l, p, commit);
+	wlr_fractional_scale_v1_notify_scale(p->xdg->base->surface, S.scale);
 	if (p->xdg->base->initial_commit) {
 		popup_unconstrain(p->xdg);
 		wlr_xdg_surface_schedule_configure(p->xdg->base);
@@ -389,22 +405,114 @@ static void out_destroy(struct wl_listener *l, void *data) {
 	wl_list_remove(&o->frame.link);
 	wl_list_remove(&o->request_state.link);
 	wl_list_remove(&o->destroy.link);
+	wl_list_remove(&o->link);
 	free(o);
-	if (--S.outputs == 0) wl_display_terminate(S.display); // window closed
+	if (wl_list_empty(&S.outputs)) wl_display_terminate(S.display); // window closed
 }
 
-// the X11 backend opens 1024x768 whatever the screen is; match Termux:X11
-static int x_screen(int *w, int *h) {
-	if (!getenv("DISPLAY")) return 0;
-	xcb_connection_t *c = xcb_connect(NULL, NULL);
-	int ok = !xcb_connection_has_error(c);
-	if (ok) {
-		xcb_screen_t *s = xcb_setup_roots_iterator(xcb_get_setup(c)).data;
-		*w = s->width_in_pixels;
-		*h = s->height_in_pixels;
+static float snap_scale(float s) {
+	if (s < 1) s = 1;
+	if (s > 8) s = 8;
+	return (int)(s * 4 + 0.5f) / 4.f;
+}
+
+static float scale_from_mm(int px_w, int px_h, int mm_w, int mm_h) {
+	if (mm_w <= 0 || mm_h <= 0) return 1;
+	float dpi = (px_w * 25.4f / mm_w + px_h * 25.4f / mm_h) / 2;
+	return snap_scale(dpi / 96);
+}
+
+// recommit every output with S.scale and, on the X11 backend, the root size
+static void commit_outputs(void) {
+	struct output *o;
+	wl_list_for_each(o, &S.outputs, link) {
+		struct wlr_output_state st;
+		wlr_output_state_init(&st);
+		wlr_output_state_set_enabled(&st, true);
+		wlr_output_state_set_scale(&st, S.scale);
+		if (S.pw > 0 && S.ph > 0)
+			wlr_output_state_set_custom_mode(&st, S.pw, S.ph, 0);
+		else {
+			struct wlr_output_mode *m = wlr_output_preferred_mode(o->wlr);
+			if (m) wlr_output_state_set_mode(&st, m);
+		}
+		wlr_output_commit_state(o->wlr, &st);
+		wlr_output_state_finish(&st);
 	}
-	xcb_disconnect(c);
-	return ok;
+	if (S.xcursor) {
+		wlr_xcursor_manager_load(S.xcursor, S.scale);
+		wlr_cursor_set_xcursor(S.cursor, S.xcursor, "default");
+	}
+	notify_scales();
+	arrange();
+}
+
+static int x_read(int *w, int *h, int *mm_w, int *mm_h) {
+	if (!S.xcb) return 0;
+	xcb_screen_t *s = xcb_setup_roots_iterator(xcb_get_setup(S.xcb)).data;
+	if (!s) return 0;
+	*w = s->width_in_pixels;
+	*h = s->height_in_pixels;
+	if (mm_w) *mm_w = s->width_in_millimeters;
+	if (mm_h) *mm_h = s->height_in_millimeters;
+	return *w > 0 && *h > 0;
+}
+
+static void x_apply_size(int w, int h) {
+	if (w <= 0 || h <= 0 || (w == S.pw && h == S.ph)) return;
+	S.pw = w;
+	S.ph = h;
+	wlr_log(WLR_INFO, "wwm: output %dx%d, scale %.2f (logical %dx%d)",
+		w, h, S.scale, (int)(w / S.scale), (int)(h / S.scale));
+	commit_outputs();
+}
+
+static int on_xcb(int fd, uint32_t mask, void *data) {
+	(void)fd; (void)mask; (void)data;
+	xcb_generic_event_t *ev;
+	while ((ev = xcb_poll_for_event(S.xcb))) {
+		uint8_t t = ev->response_type & 0x7f;
+		int w = 0, h = 0;
+		if (S.randr_base && t == S.randr_base + XCB_RANDR_SCREEN_CHANGE_NOTIFY) {
+			xcb_randr_screen_change_notify_event_t *e = (void *)ev;
+			w = e->width;
+			h = e->height;
+		} else if (t == XCB_CONFIGURE_NOTIFY) {
+			xcb_configure_notify_event_t *e = (void *)ev;
+			if (e->window == S.xroot) { w = e->width; h = e->height; }
+		}
+		free(ev);
+		if (w > 0 && h > 0) x_apply_size(w, h);
+	}
+	if (xcb_connection_has_error(S.xcb))
+		wlr_log(WLR_ERROR, "wwm: xcb connection lost");
+	return 0;
+}
+
+// persistent X connection: initial size + DPI, then RandR / ConfigureNotify
+static void x_init(void) {
+	if (!getenv("DISPLAY")) return;
+	S.xcb = xcb_connect(NULL, NULL);
+	if (xcb_connection_has_error(S.xcb)) {
+		xcb_disconnect(S.xcb);
+		S.xcb = NULL;
+		return;
+	}
+	xcb_screen_t *s = xcb_setup_roots_iterator(xcb_get_setup(S.xcb)).data;
+	S.xroot = s->root;
+	const xcb_query_extension_reply_t *ext = xcb_get_extension_data(S.xcb, &xcb_randr_id);
+	if (ext && ext->present) {
+		xcb_randr_query_version_reply_t *v = xcb_randr_query_version_reply(S.xcb,
+			xcb_randr_query_version(S.xcb, 1, 3), NULL);
+		free(v);
+		S.randr_base = ext->first_event;
+		xcb_randr_select_input(S.xcb, S.xroot, XCB_RANDR_NOTIFY_MASK_SCREEN_CHANGE);
+	}
+	uint32_t val = XCB_EVENT_MASK_STRUCTURE_NOTIFY;
+	xcb_change_window_attributes(S.xcb, S.xroot, XCB_CW_EVENT_MASK, &val);
+	xcb_flush(S.xcb);
+	wl_event_loop_add_fd(wl_display_get_event_loop(S.display),
+		xcb_get_file_descriptor(S.xcb), WL_EVENT_READABLE, on_xcb, NULL);
 }
 
 static void new_output(struct wl_listener *l, void *data) {
@@ -413,10 +521,13 @@ static void new_output(struct wl_listener *l, void *data) {
 	struct wlr_output_state st;
 	wlr_output_state_init(&st);
 	wlr_output_state_set_enabled(&st, true);
-	int w, h;
-	struct wlr_output_mode *m = wlr_output_preferred_mode(wo);
-	if (x_screen(&w, &h)) wlr_output_state_set_custom_mode(&st, w, h, 0);
-	else if (m) wlr_output_state_set_mode(&st, m);
+	wlr_output_state_set_scale(&st, S.scale);
+	if (S.pw > 0 && S.ph > 0)
+		wlr_output_state_set_custom_mode(&st, S.pw, S.ph, 0);
+	else {
+		struct wlr_output_mode *m = wlr_output_preferred_mode(wo);
+		if (m) wlr_output_state_set_mode(&st, m);
+	}
 	wlr_output_commit_state(wo, &st);
 	wlr_output_state_finish(&st);
 
@@ -428,7 +539,7 @@ static void new_output(struct wl_listener *l, void *data) {
 	wl_signal_add(&wo->events.request_state, &o->request_state);
 	o->destroy.notify = out_destroy;
 	wl_signal_add(&wo->events.destroy, &o->destroy);
-	S.outputs++;
+	wl_list_insert(&S.outputs, &o->link);
 	struct wlr_output_layout_output *lo = wlr_output_layout_add_auto(S.layout, wo);
 	wlr_scene_output_layout_add_output(S.scene_layout, lo, wlr_scene_output_create(S.scene, wo));
 }
@@ -445,6 +556,14 @@ static void run(char *line) {
 	else if (!strcmp(line, "close") && S.focus) wlr_xdg_toplevel_send_close(S.focus->xdg);
 	else if (!strcmp(line, "fullscreen") && S.focus) S.focus->full = !S.focus->full, arrange();
 	else if (!strncmp(line, "exec ", 5)) spawn(line + 5);
+	else if (!strncmp(line, "scale ", 6)) {
+		float n = snap_scale(strtof(line + 6, NULL));
+		if (n != S.scale) {
+			S.scale = n;
+			wlr_log(WLR_INFO, "wwm: scale %.2f", S.scale);
+			commit_outputs();
+		}
+	}
 	else if (!strcmp(line, "quit")) wl_display_terminate(S.display);
 	else wlr_log(WLR_ERROR, "wwm: unknown command '%s'", line);
 }
@@ -511,6 +630,18 @@ int main(int argc, char *argv[]) {
 	wlr_compositor_create(S.display, 5, S.renderer);
 	wlr_subcompositor_create(S.display);
 	wlr_data_device_manager_create(S.display);
+	wlr_viewporter_create(S.display);
+	wlr_fractional_scale_manager_v1_create(S.display, 1);
+
+	wl_list_init(&S.outputs);
+	x_init();
+	int mm_w = 0, mm_h = 0;
+	x_read(&S.pw, &S.ph, &mm_w, &mm_h);
+	const char *se = getenv("WWM_SCALE");
+	if (se && *se) S.scale = snap_scale(strtof(se, NULL));
+	else S.scale = scale_from_mm(S.pw, S.ph, mm_w, mm_h);
+	wlr_log(WLR_INFO, "wwm: scale %.2f%s", S.scale,
+		(se && *se) ? " (WWM_SCALE)" : (mm_w > 0 ? " (from dpi)" : ""));
 
 	S.layout = wlr_output_layout_create(S.display);
 	S.scene = wlr_scene_create();
@@ -569,5 +700,6 @@ int main(int argc, char *argv[]) {
 	wlr_renderer_destroy(S.renderer);
 	wlr_backend_destroy(S.backend);
 	wl_display_destroy(S.display);
+	if (S.xcb) xcb_disconnect(S.xcb);
 	return 0;
 }

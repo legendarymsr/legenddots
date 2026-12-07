@@ -459,10 +459,10 @@ vim.api.nvim_create_user_command("XwmSpawn", function(o) require("xwm").cmd({ "s
 -- set, so the keys below work from the Neovim running in its foot window.
 vim.api.nvim_create_user_command("Wwm", function(o) require("wwm").cmd(o.fargs) end, {
   nargs = "*",
-  desc = "Wayland compositor: start|stop|status|next|prev|close|full|term|launcher|spawn",
+  desc = "Wayland compositor: start|stop|status|next|prev|close|full|term|launcher|spawn|scale",
   complete = function(_, line)
     if #vim.split(line, "%s+") > 2 then return {} end
-    return { "start", "stop", "status", "next", "prev", "close", "full", "term", "launcher", "spawn" }
+    return { "start", "stop", "status", "next", "prev", "close", "full", "term", "launcher", "spawn", "scale" }
   end,
 })
 vim.api.nvim_create_user_command("WwmSpawn", function(o) require("wwm").cmd({ "spawn", o.args }) end, {

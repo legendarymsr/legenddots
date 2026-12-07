@@ -434,10 +434,22 @@ Keys (normal mode, from any Neovim that can see `$WWM_SOCK`):
 | `<leader>wd` | `:Wwm launcher` | launcher (`$WWM_LAUNCHER`, else fuzzel/wofi/tofi-drun/bemenu-run) |
 | `<leader>wq` | `:Wwm stop` | quit the compositor |
 
-Also `:Wwm start [command]|status` and `:WwmSpawn <command>`. From Lua:
-`require("wwm").send("focus next")`. From a shell inside the compositor:
-`echo 'focus next' | nc -U "$WWM_SOCK"`. The socket takes one command per line:
-`focus next`, `focus prev`, `close`, `fullscreen`, `exec <command>`, `quit`.
+Also `:Wwm start [command]|status`, `:Wwm scale <n>`, and `:WwmSpawn <command>`.
+From Lua: `require("wwm").send("focus next")`. From a shell inside the
+compositor: `echo 'focus next' | nc -U "$WWM_SOCK"`. The socket takes one
+command per line: `focus next`, `focus prev`, `close`, `fullscreen`,
+`exec <command>`, `scale <n>`, `quit`.
+
+**Scale.** On a phone everything looks tiny at scale 1. Set `WWM_SCALE` before
+starting (try `2.5` on a ~1080p panel, or `3` if that's still small), or run
+`:Wwm scale 2.5` afterwards. If you don't set it, wwm uses the X screen's
+physical size (dpi/96, rounded to a quarter) when that's available, otherwise 1.
+`require("wwm").setup({ scale = 2.5 })` before `:Wwm start` does the same.
+
+**Rotation.** On the X11 backend (Termux:X11) wwm watches the root window for
+size changes (RandR / ConfigureNotify) and retile. Flip the phone to landscape
+and the master tile moves to the left; flip back and it goes to the top.
+
 The first window is the master tile; the rest stack beside it (landscape) or
 below it (portrait). Closing the compositor's window ends it.
 

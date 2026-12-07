@@ -2,7 +2,7 @@
 # Needs wlroots 0.20, wayland, xkbcommon, xcb, wayland-protocols.
 
 PREFIX ?= /usr/local
-PKGS    = wlroots-0.20 wayland-server xkbcommon xcb
+PKGS    = wlroots-0.20 wayland-server xkbcommon xcb xcb-randr
 SCANNER = $(shell pkg-config --variable=wayland_scanner wayland-scanner)
 PROTO   = $(shell pkg-config --variable=pkgdatadir wayland-protocols)
 
