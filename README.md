@@ -69,6 +69,8 @@ legenddots/
 ├── init.lua                   Neovim config (lazy.nvim; yazi.nvim file manager)
 ├── lua/fetch.lua              :Fetch — Neovim sysinfo float
 ├── lua/xwm.lua                :Xwm — Neovim as an X11 tiling window manager
+├── lua/wwm.lua                :Wwm — Neovim driving the wwm Wayland compositor
+├── wwm/                       wwm — a minimal wlroots compositor (wwm.c, Makefile)
 ├── init.el                    Emacs config
 ├── alacritty.toml             Terminal (Tokyo Night, 95% opacity)
 ├── tmux.conf                  tmux (Tokyo Night, vi-mode, hjkl — mirrors nvim)
@@ -385,6 +387,49 @@ Tapping or clicking a window also focuses it. Commands: `:Xwm start|stop|status`
 A portrait screen starts in `bstack` (master on top), a landscape one in
 `tile` (master on the left); rotating re-tiles. Dialogs float centred.
 Quitting Neovim ends the WM; the other windows keep running untiled.
+
+### Neovim as a Wayland compositor (`:Wwm`)
+
+`wwm/wwm.c` is a minimal wlroots compositor (about 570 lines of C, trimmed
+down from wlroots' *tinywl*): xdg-shell windows and popups (menus), master/stack
+tiling, click to focus, clipboard, no decorations, no mouse grabs. It has no keybindings
+of its own (bar `Alt+Esc` to quit); Neovim is the brain. The compositor listens on
+a Unix socket (`$WWM_SOCK`, default `$XDG_RUNTIME_DIR/wwm.sock`, mode 0600) and
+`lua/wwm.lua` sends it one-line commands. Like `:Xwm`, nothing loads until you
+call `:Wwm`.
+
+Termux (native), with the Termux:X11 app. wwm opens as a window inside it:
+
+```sh
+pkg install x11-repo && pkg install wlroots clang make pkg-config wayland-protocols foot termux-x11-nightly
+bash ~/legenddots/termux/dotfiles.sh   # links init.lua and lua/
+make -C ~/legenddots/wwm install
+termux-x11 :1 &
+DISPLAY=:1 nvim -c 'Wwm start'
+```
+
+Then switch to the Termux:X11 app: foot opens with a second Neovim inside it,
+and every `:Wwm` command or key below works from that one (the first stays in
+Termux and works too). On a Gentoo TTY run it straight, no Neovim needed first:
+`wwm -s 'foot -o csd.preferred=none nvim'`.
+
+Keys (normal mode, from any Neovim that can see `$WWM_SOCK`):
+
+| Key | Command | Action |
+|-----|---------|--------|
+| `<leader>wj` / `<leader>wk` | `:Wwm next` / `:Wwm prev` | focus next / previous window |
+| `<leader>wc` | `:Wwm close` | close the focused window |
+| `<leader>wf` | `:Wwm full` | toggle the focused window fullscreen |
+| `<leader>wt` | `:Wwm term` | new terminal (`$WWM_TERMINAL`, else `foot -o csd.preferred=none`) |
+| `<leader>wd` | `:Wwm launcher` | launcher (`$WWM_LAUNCHER`, else fuzzel/wofi/tofi-drun/bemenu-run) |
+| `<leader>wq` | `:Wwm stop` | quit the compositor |
+
+Also `:Wwm start [command]|status` and `:WwmSpawn <command>`. From Lua:
+`require("wwm").send("focus next")`. From a shell inside the compositor:
+`echo 'focus next' | nc -U "$WWM_SOCK"`. The socket takes one command per line:
+`focus next`, `focus prev`, `close`, `fullscreen`, `exec <command>`, `quit`.
+The first window is the master tile; the rest stack beside it (landscape) or
+below it (portrait). Closing the compositor's window ends it.
 
 ### LSP
 

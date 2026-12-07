@@ -453,3 +453,21 @@ vim.api.nvim_create_user_command("Xwm", function(o) require("xwm").cmd(o.fargs) 
 vim.api.nvim_create_user_command("XwmSpawn", function(o) require("xwm").cmd({ "spawn", o.args }) end, {
   nargs = "+", complete = "shellcmd", desc = "Run a program under the Neovim window manager",
 })
+
+-- 9. WWM (Neovim as the brain of a wlroots Wayland compositor — wwm/, lua/wwm.lua)
+-- Stubs again: nothing loads until :Wwm. Inside the compositor $WWM_SOCK is
+-- set, so the keys below work from the Neovim running in its foot window.
+vim.api.nvim_create_user_command("Wwm", function(o) require("wwm").cmd(o.fargs) end, {
+  nargs = "*",
+  desc = "Wayland compositor: start|stop|status|next|prev|close|full|term|launcher|spawn",
+  complete = function(_, line)
+    if #vim.split(line, "%s+") > 2 then return {} end
+    return { "start", "stop", "status", "next", "prev", "close", "full", "term", "launcher", "spawn" }
+  end,
+})
+vim.api.nvim_create_user_command("WwmSpawn", function(o) require("wwm").cmd({ "spawn", o.args }) end, {
+  nargs = "+", complete = "shellcmd", desc = "Run a program under the Neovim Wayland compositor",
+})
+for key, sub in pairs({ j = "next", k = "prev", c = "close", f = "full", t = "term", d = "launcher", q = "stop" }) do
+  vim.keymap.set("n", "<leader>w" .. key, function() require("wwm").cmd({ sub }) end, { desc = "Wwm " .. sub })
+end
