@@ -53,7 +53,7 @@ spawn-at-startup "wireplumber"
 // wallpaper: swaybg pointed at the symlinked ~/.config/swaybg/ folder. Wrapped
 // in sh -c only because niri's spawn doesn't expand ~ (swaybg has no config file
 // of its own — it's CLI args, so the folder just holds the wallpaper image).
-spawn-at-startup "sh" "-c" "exec swaybg -m fill -i ~/.config/swaybg/wallpaper.jpg"
+spawn-at-startup "sh" "-c" "img=~/.config/swaybg/wallpaper.jpg; [ -e \"$img\" ] || img=~/legenddots/wallpapers/6orjlq.jpg; exec swaybg -m fill -i \"$img\""
 spawn-at-startup "waybar"
 spawn-at-startup "dunst"
 // emacs daemon: pre-warm it at login so `e` / emacsclient opens instantly

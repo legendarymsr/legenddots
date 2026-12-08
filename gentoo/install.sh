@@ -696,6 +696,9 @@ if ! step_done localization_user; then
       ln -sfn ~/legenddots/niri/fuzzel          ~/.config/fuzzel
       ln -sfn ~/legenddots/niri/dunst           ~/.config/dunst
       ln -sfn ~/legenddots/niri/swaylock        ~/.config/swaylock
+      ln -sfn ~/legenddots/wallpapers           ~/.config/wallpapers
+      mkdir -p ~/.config/swaybg
+      ln -sfn ~/legenddots/wallpapers/6orjlq.jpg ~/.config/swaybg/wallpaper.jpg
   "
 
   xdg-user-dirs-update || true
