@@ -959,7 +959,7 @@ pkg bzip2_f  "$SRC/bzip2-1.0.8.tar.gz"    bash -c "
   sed -i 's@(PREFIX)/man@(PREFIX)/share/man@g' Makefile
   make -f Makefile-libbz2_so \$MAKEFLAGS; make clean; make \$MAKEFLAGS
   make PREFIX=/usr install
-  cp -av libbz2.so.* /usr/lib; ln -sv libbz2.so.1.0.8 /usr/lib/libbz2.so
+  cp -av libbz2.so.* /usr/lib; ln -sfv libbz2.so.1.0.8 /usr/lib/libbz2.so
   cp -v bzip2-shared /usr/bin/bzip2
   for i in /usr/bin/{bzcat,bunzip2}; do ln -sfv bzip2 \$i; done
   rm -fv /usr/lib/libbz2.a
@@ -980,7 +980,7 @@ pkg readline_f "$SRC/readline-8.3.tar.gz" bash -c "
 
 pkg m4_f     "$SRC/m4-1.4.20.tar.xz"       bash -c "./configure --prefix=/usr; make \$MAKEFLAGS; make install"
 pkg bc_f     "$SRC/bc-7.0.3.tar.xz"        bash -c "CC=gcc ./configure --prefix=/usr -G -O3 -r; make \$MAKEFLAGS; make install"
-pkg flex_f   "$SRC/flex-2.6.4.tar.gz"      bash -c "./configure --prefix=/usr --disable-static; make \$MAKEFLAGS; make install; ln -sv flex /usr/bin/lex"
+pkg flex_f   "$SRC/flex-2.6.4.tar.gz"      bash -c "./configure --prefix=/usr --disable-static; make \$MAKEFLAGS; make install; ln -sfv flex /usr/bin/lex"
 
 pkg tcl_f    "$SRC/tcl8.6.16-src.tar.gz"   bash -c "
   SRCDIR=\$(pwd); cd unix
@@ -1003,7 +1003,7 @@ pkg expect_f   "$SRC/expect5.45.4.tar.gz"  bash -c "
 "
 
 pkg dejagnu_f  "$SRC/dejagnu-1.6.3.tar.gz" bash -c "mkdir build && cd build; ../configure --prefix=/usr; make install"
-pkg pkgconf_f  "$SRC/pkgconf-2.5.1.tar.xz" bash -c "./configure --prefix=/usr --disable-static; make \$MAKEFLAGS; make install; ln -sv pkgconf /usr/bin/pkg-config"
+pkg pkgconf_f  "$SRC/pkgconf-2.5.1.tar.xz" bash -c "./configure --prefix=/usr --disable-static; make \$MAKEFLAGS; make install; ln -sfv pkgconf /usr/bin/pkg-config"
 
 pkg binutils_f "$SRC/binutils-2.45.tar.xz" bash -c "
   mkdir build && cd build
@@ -1051,7 +1051,7 @@ pkg gcc_f "$SRC/gcc-15.2.0.tar.xz" bash -c "
     --disable-multilib --disable-bootstrap --disable-fixincludes --with-system-zlib
   make \$MAKEFLAGS && make install
   chown -v -R root:root /usr/lib/gcc/\$(gcc -dumpmachine)/15.2.0/include{,-fixed}
-  ln -svr /usr/bin/cpp /usr/lib; ln -sv gcc.1 /usr/share/man/man1/cc.1
+  ln -sfvr /usr/bin/cpp /usr/lib; ln -sfv gcc.1 /usr/share/man/man1/cc.1
   ln -sfv ../../libexec/gcc/\$(gcc -dumpmachine)/15.2.0/liblto_plugin.so /usr/lib/bfd-plugins/
   mkdir -pv /usr/share/gdb/auto-load/usr/lib
   mv -v /usr/lib/*gdb.py /usr/share/gdb/auto-load/usr/lib
@@ -1193,7 +1193,7 @@ pkg tar_f      "$SRC/tar-1.35.tar.xz"         bash -c "FORCE_UNSAFE_CONFIGURE=1 
 pkg vim_f "$SRC/vim-9.1.1629.tar.gz" bash -c "
   echo '#define SYS_VIMRC_FILE \"/etc/vimrc\"' >> src/feature.h
   ./configure --prefix=/usr; make \$MAKEFLAGS; make install
-  ln -sv vim /usr/bin/vi
+  ln -sfv vim /usr/bin/vi
   cat > /etc/vimrc << 'EOF2'
 set nocompatible
 set backspace=2
