@@ -12,7 +12,7 @@ setopt nonomatch
 # pasting commands with trailing "# ..." notes doesn't pass them as arguments.
 setopt interactive_comments
 
-fastfetch
+if [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ] && command -v uwu-fetch >/dev/null; then uwu-fetch; else fastfetch; fi
 
 # -----------------------------------------------------------------------------
 # ZINIT PLUGIN MANAGER INSTALLATION
