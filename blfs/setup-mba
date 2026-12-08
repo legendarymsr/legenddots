@@ -1028,7 +1028,9 @@ pkg libxcrypt_f "$SRC/libxcrypt-4.4.38.tar.xz" bash -c "
 
 pkg shadow_f "$SRC/shadow-4.18.0.tar.xz" bash -c "
   sed -i 's/groups\$(EXEEXT) //' src/Makefile.in
-  find man -name 'groups.1' -delete; find man -name 'getspnam.3' -delete; find man -name 'passwd.5' -delete
+  find man -name Makefile.in -exec sed -i 's/groups\\.1 / /'   {} \\;
+  find man -name Makefile.in -exec sed -i 's/getspnam\\.3 / /' {} \\;
+  find man -name Makefile.in -exec sed -i 's/passwd\\.5 / /'   {} \\;
   sed -e 's:#ENCRYPT_METHOD DES:ENCRYPT_METHOD YESCRYPT:' \
       -e 's:/var/spool/mail:/var/mail:'                   \
       -e '/PATH=/{s@/sbin:@@;s@/bin:@@}'                 \
