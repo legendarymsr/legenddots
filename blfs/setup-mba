@@ -705,31 +705,9 @@ p2 gcc_p2 "$SRC/gcc-15.2.0.tar.xz" bash -c "
   ln -sv gcc \$LFS/usr/bin/cc
 "
 
-p2 gettext_tmp "$SRC/gettext-1.0.tar.xz" bash -c "
-  ./configure --disable-shared
-  make \$MAKEFLAGS
-  cp -v gettext-tools/src/{msgfmt,msgmerge,xgettext} \$LFS/usr/bin
-"
-
 p2 bison_tmp "$SRC/bison-3.8.2.tar.xz" bash -c "
   ./configure --prefix=/usr --docdir=/usr/share/doc/bison-3.8.2 \
     --host=\$LFS_TGT --build=\$(build-aux/config.guess)
-  make \$MAKEFLAGS && make DESTDIR=\$LFS install
-"
-
-p2 perl_tmp "$SRC/perl-5.42.0.tar.xz" bash -c "
-  sh Configure -des -Dprefix=/usr -Dvendorprefix=/usr \
-    -Dprivlib=/usr/lib/perl5/5.42/core_perl \
-    -Darchlib=/usr/lib/perl5/5.42/core_perl \
-    -Dsitelib=/usr/lib/perl5/5.42/site_perl \
-    -Dsitearch=/usr/lib/perl5/5.42/site_perl \
-    -Dvendorlib=/usr/lib/perl5/5.42/vendor_perl \
-    -Dvendorarch=/usr/lib/perl5/5.42/vendor_perl
-  make \$MAKEFLAGS && make DESTDIR=\$LFS install
-"
-
-p2 python_tmp "$SRC/Python-3.13.7.tar.xz" bash -c "
-  ./configure --prefix=/usr --enable-shared --without-ensurepip
   make \$MAKEFLAGS && make DESTDIR=\$LFS install
 "
 
@@ -876,6 +854,38 @@ EOF
   chgrp -v utmp /var/log/lastlog; chmod -v 664 /var/log/lastlog; chmod -v 600 /var/log/btmp
   mark chroot_init
 fi
+
+# ── Temporary tools that must be built here, against the LFS glibc ───────────
+# Built on the host they link to the host's newer glibc and libraries and will
+# not start inside the chroot, so glibc's configure sees no working python3,
+# msgfmt or makeinfo (perl).
+
+pkg gettext_tmp "$SRC/gettext-1.0.tar.xz" bash -c "
+  ./configure --disable-shared
+  make \$MAKEFLAGS
+  cp -v gettext-tools/src/{msgfmt,msgmerge,xgettext} /usr/bin
+"
+
+pkg perl_tmp "$SRC/perl-5.42.0.tar.xz" bash -c "
+  rm -rf /usr/lib/perl5
+  sh Configure -des -D prefix=/usr -D vendorprefix=/usr -D useshrplib \
+    -D privlib=/usr/lib/perl5/5.42/core_perl \
+    -D archlib=/usr/lib/perl5/5.42/core_perl \
+    -D sitelib=/usr/lib/perl5/5.42/site_perl \
+    -D sitearch=/usr/lib/perl5/5.42/site_perl \
+    -D vendorlib=/usr/lib/perl5/5.42/vendor_perl \
+    -D vendorarch=/usr/lib/perl5/5.42/vendor_perl
+  make \$MAKEFLAGS
+  make install
+"
+
+pkg python_tmp "$SRC/Python-3.13.7.tar.xz" bash -c "
+  rm -rf /usr/lib/python3.13 /usr/include/python3.13 /usr/lib/libpython3*
+  rm -f /usr/bin/{python3*,pydoc3*,idle3*} /usr/lib/pkgconfig/python3*.pc
+  ./configure --prefix=/usr --enable-shared --without-ensurepip --without-static-libpython
+  make \$MAKEFLAGS
+  make install
+"
 
 # ── Final system packages ─────────────────────────────────────────────────────
 
