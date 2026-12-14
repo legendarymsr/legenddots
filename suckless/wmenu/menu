@@ -1,0 +1,6 @@
+#!/bin/sh
+exec wmenu-run -i \
+	-f 'JetBrainsMono Nerd Font 11' \
+	-N '#1a1b26' -n '#c0caf5' \
+	-S '#7aa2f7' -s '#1a1b26' \
+	"$@"

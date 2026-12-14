@@ -1,0 +1,28 @@
+.netrwhist
+undo/
+backups/
+swp/
+lazy-lock.json
+caulklinux/iso/airootfs/usr/bin/caulk-install
+caulklinux/installer/install
+caulklinux/*.iso
+caulklinux/OVMF_VARS.fd
+caulklinux/test.qcow2
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# c/ build artifacts (binaries, not sources)
+/c/fetch-c
+/c/legendstatus
+/c/legendpass
+/c/legendtimer
+/c/legendtodo
+/c/legendxd
+/c/legendserve
+/c/legendcolors
+/c/legendcal
+/c/legendbar
+/c/legendpick
+/c/legendfreq

@@ -1,0 +1,163 @@
+input {
+    keyboard {
+        xkb {
+            layout "se"
+        }
+        repeat-delay 300
+        repeat-rate 50
+    }
+
+    touchpad {
+        tap
+        natural-scroll
+        accel-speed 0.2
+    }
+
+    warp-mouse-to-focus
+}
+
+layout {
+    gaps 10
+
+    preset-column-widths {
+        proportion 0.33333
+        proportion 0.5
+        proportion 0.66667
+    }
+
+    default-column-width { proportion 0.5; }
+
+    focus-ring {
+        width 2
+        active-color "#7aa2f7"
+        inactive-color "#414868"
+    }
+
+    border {
+        off
+    }
+}
+
+prefer-no-csd
+
+cursor {
+    xcursor-theme "Adwaita"
+    xcursor-size 24
+}
+
+screenshot-path "~/Pictures/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png"
+
+spawn-at-startup "pipewire"
+spawn-at-startup "pipewire-pulse"
+spawn-at-startup "wireplumber"
+// wallpaper: swaybg pointed at the symlinked ~/.config/swaybg/ folder. Wrapped
+// in sh -c only because niri's spawn doesn't expand ~ (swaybg has no config file
+// of its own — it's CLI args, so the folder just holds the wallpaper image).
+spawn-at-startup "sh" "-c" "img=~/.config/swaybg/wallpaper.jpg; [ -e \"$img\" ] || img=~/legenddots/wallpapers/6orjlq.jpg; exec swaybg -m fill -i \"$img\""
+spawn-at-startup "waybar"
+spawn-at-startup "dunst"
+// emacs daemon: pre-warm it at login so `e` / emacsclient opens instantly
+spawn-at-startup "emacs" "--fg-daemon"
+
+animations {
+    slowdown 0.7
+}
+
+window-rule {
+    geometry-corner-radius 8
+    clip-to-geometry true
+}
+
+window-rule {
+    match app-id="alacritty"
+    opacity 0.95
+}
+
+binds {
+    Mod+Return { spawn "alacritty"; }
+    Mod+d { spawn "fuzzel"; }
+    Mod+b { spawn "sh" "-c" "if command -v brave-browser-nightly >/dev/null; then exec brave-browser-nightly --ozone-platform=wayland; elif command -v firefox >/dev/null; then exec firefox; else exec alacritty -e links https://duckduckgo.com; fi"; }
+    // Mod+E: open your default editor in a terminal (edit = nvim or emacs per use-nvim/use-emacs)
+    Mod+e { spawn "alacritty" "-e" "sh" "-c" "exec $HOME/.local/bin/edit"; }
+    Mod+Shift+b { spawn "sh" "-c" "pkill waybar; sleep 0.3; waybar"; }
+    Mod+Shift+q { close-window; }
+    Mod+Shift+e { quit; }
+    Mod+Tab { focus-column-right; }
+    Mod+Shift+p { power-off-monitors; }
+    Mod+Escape { spawn "swaylock" "-c" "1a1b26"; }
+
+    Mod+Left  { focus-column-left; }
+    Mod+Right { focus-column-right; }
+    Mod+Up    { focus-window-up; }
+    Mod+Down  { focus-window-down; }
+    Mod+h { focus-column-left; }
+    Mod+l { focus-column-right; }
+    Mod+j { focus-window-down; }
+    Mod+k { focus-window-up; }
+
+    Mod+Shift+h { move-column-left; }
+    Mod+Shift+l { move-column-right; }
+    Mod+Shift+j { move-window-down; }
+    Mod+Shift+k { move-window-up; }
+
+    Mod+1 { focus-workspace 1; }
+    Mod+2 { focus-workspace 2; }
+    Mod+3 { focus-workspace 3; }
+    Mod+4 { focus-workspace 4; }
+    Mod+5 { focus-workspace 5; }
+    Mod+6 { focus-workspace 6; }
+    Mod+7 { focus-workspace 7; }
+    Mod+8 { focus-workspace 8; }
+    Mod+9 { focus-workspace 9; }
+
+    Mod+Shift+1 { move-column-to-workspace 1; }
+    Mod+Shift+2 { move-column-to-workspace 2; }
+    Mod+Shift+3 { move-column-to-workspace 3; }
+    Mod+Shift+4 { move-column-to-workspace 4; }
+    Mod+Shift+5 { move-column-to-workspace 5; }
+    Mod+Shift+6 { move-column-to-workspace 6; }
+    Mod+Shift+7 { move-column-to-workspace 7; }
+    Mod+Shift+8 { move-column-to-workspace 8; }
+    Mod+Shift+9 { move-column-to-workspace 9; }
+
+    Mod+r { switch-preset-column-width; }
+    // Super+F drops straight into yazi: alacritty -> tmux -> nvim -> :Yazi.
+    // '--' stops tmux from eating nvim's -c flag as its own start-directory.
+    Mod+f { spawn "alacritty" "-e" "tmux" "new-session" "--" "nvim" "-c" "Yazi"; }
+    Mod+Shift+f { fullscreen-window; }
+    Mod+c { center-column; }
+    Mod+m { maximize-column; }   // relocated off Mod+f (now the yazi launcher)
+
+    // pull a window into / push it out of the current column (niri's core move)
+    Mod+BracketLeft  { consume-or-expel-window-left; }
+    Mod+BracketRight { consume-or-expel-window-right; }
+    Mod+v { toggle-window-floating; }   // move the window between floating & tiling
+    Mod+Shift+v { switch-focus-between-floating-and-tiling; }
+    Mod+o { toggle-overview; }           // open niri's overview
+
+    // vertical workspaces: down/up scroll (you also have Mod+1-9 for direct jumps)
+    Mod+Page_Down { focus-workspace-down; }
+    Mod+Page_Up   { focus-workspace-up; }
+    Mod+Shift+Page_Down { move-column-to-workspace-down; }
+    Mod+Shift+Page_Up   { move-column-to-workspace-up; }
+
+    // show this hotkey overlay
+    Mod+Shift+Slash { show-hotkey-overlay; }
+    // neovim as a first-class OS app (Mod+E is the editor switcher; Mod+N is always nvim)
+    Mod+n { spawn "alacritty" "-e" "nvim"; }
+
+    Mod+minus { set-column-width "-10%"; }
+    Mod+equal { set-column-width "+10%"; }
+    Mod+Shift+minus { set-window-height "-10%"; }
+    Mod+Shift+equal { set-window-height "+10%"; }
+
+    XF86AudioRaiseVolume allow-when-locked=true { spawn "wpctl" "set-volume" "@DEFAULT_AUDIO_SINK@" "0.1+"; }
+    XF86AudioLowerVolume allow-when-locked=true { spawn "wpctl" "set-volume" "@DEFAULT_AUDIO_SINK@" "0.1-"; }
+    XF86AudioMute        allow-when-locked=true { spawn "wpctl" "set-mute" "@DEFAULT_AUDIO_SINK@" "toggle"; }
+    XF86MonBrightnessUp   { spawn "brightnessctl" "set" "+10%"; }
+    XF86MonBrightnessDown { spawn "brightnessctl" "set" "10%-"; }
+
+    Print       { screenshot; }
+    Ctrl+Print  { screenshot-screen; }
+    Alt+Print   { screenshot-window; }
+}

@@ -1,0 +1,3524 @@
+#!/usr/bin/env bash
+# =============================================================================
+# GNU/Linux-libre From Scratch — KVM/QEMU (x86_64, 2 vCPU, 4+ GB RAM)
+# A fully FSDG-compliant free system: Linux-libre kernel, GNU Shepherd init,
+# Xorg + ratpoison WM, GNU Emacs (EWW default browser; Dillo graphical browser;
+# GNU IceCat on 16 GB). No nonfree firmware, no binary blobs, no proprietary
+# software anywhere in the stack.
+#
+# VM-ONLY by design: the deblobbed Linux-libre kernel drops the nonfree
+# firmware that real hardware (Broadcom WiFi, Intel microcode/GPU firmware)
+# needs — but a virtio VM needs none of it, so it's the ideal 100%-free target.
+#
+# Phase 1 (from a host distro, as root):
+#   LFS_DISK=/dev/sdX bash ~/legenddots/libre/setup
+#   Partitions disk, builds the Linux-libre base system, exits with reboot prompt.
+#
+# Phase 2 (booted into the new system, as root):
+#   bash ~/legenddots/libre/setup
+#   Builds the full Xorg + ratpoison + Emacs + Dillo (+ IceCat on 16 GB) desktop from source.
+#
+# Checkpoint files:
+#   /var/log/lfs-host.state   — Phase 1 host steps (on the build host)
+#   /etc/libre-setup.state    — Phase 2 desktop steps (in the new system)
+#   (lfs_complete marker in /etc/libre-setup.state separates the two phases)
+# =============================================================================
+set -euo pipefail
+
+[[ $EUID -eq 0 ]] || { echo "Run as root"; exit 1; }
+
+RED='\033[0;31m'; GREEN='\033[0;32m'; CYAN='\033[0;36m'; YELLOW='\033[0;33m'; NC='\033[0m'
+header() { echo -e "\n\033[1m\033[36m── $* ──\033[0m"; }
+info()   { echo -e "${CYAN}  → $*${NC}" >&2; }
+ok()     { echo -e "${GREEN}  ✓ $*${NC}" >&2; }
+warn()   { echo -e "${YELLOW}  ! $*${NC}" >&2; }
+die()    { echo -e "${RED}  ✗ $*${NC}" >&2; exit 1; }
+
+# Bump libre/boot-init.version when the generated grub/init/fstab refresh
+# changes, or when a finished image needs a resume to apply a desktop/boot
+# fix (the launcher compares it to $VM_DIR/work/boot-init.version).
+write_boot_init_stamp() {
+  local src ver
+  src="$(dirname "${BASH_SOURCE[0]}")/boot-init.version"
+  ver=$(tr -d '[:space:]' < "$src" 2>/dev/null || true)
+  [[ -n "$ver" ]] || ver=1
+  mkdir -p /etc/shepherd
+  printf '%s\n' "$ver" > /etc/shepherd/boot-init.version
+  echo "LIBRE-BOOT-INIT: $ver"
+}
+
+# Package set tracks LFS 12.4 (lfs-packages/12.4 and the 12.4 patch set).
+LFS_VERSION="${LFS_VERSION:-12.4}"
+
+# Identity files for the target (fastfetch, login, etc.). No os-release was
+# written before, so fastfetch hid the OS line and used its generic '#' logo.
+install_os_release() {
+  mkdir -p /etc /usr/lib
+  cat > /etc/os-release << EOF
+NAME="Linux From Scratch"
+PRETTY_NAME="Linux From Scratch ${LFS_VERSION}"
+ID=lfs
+VERSION="${LFS_VERSION}"
+VERSION_ID="${LFS_VERSION}"
+ANSI_COLOR="0;36"
+HOME_URL="https://www.linuxfromscratch.org/"
+DOCUMENTATION_URL="https://www.linuxfromscratch.org/lfs/"
+EOF
+  ln -sfn /etc/os-release /usr/lib/os-release
+  cat > /etc/lsb-release << EOF
+DISTRIB_ID=LFS
+DISTRIB_RELEASE=${LFS_VERSION}
+DISTRIB_DESCRIPTION="Linux From Scratch ${LFS_VERSION}"
+EOF
+}
+
+# System-wide fastfetch look: built-in LFS logo (ID=lfs / alias LinuxFromScratch)
+# and Tokyo Night key colours. Written on every resume; do not depend on the
+# checkpointed fastfetch_config step or a repo-relative path in the chroot.
+install_fastfetch_look() {
+  mkdir -p /etc/xdg/fastfetch
+  rm -f /etc/xdg/fastfetch/libre.txt
+  cat > /etc/xdg/fastfetch/config.jsonc << 'EOF'
+// Linux From Scratch — Tokyo Night keys, built-in LFS logo (fastfetch "lfs").
+// Colours are raw truecolor SGR (38;2;R;G;B); older fastfetch rejects #rrggbb.
+{
+  "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json",
+  "logo": {
+    "type": "builtin",
+    "source": "lfs",
+    "padding": { "top": 1, "left": 1, "right": 3 }
+  },
+  "display": {
+    "separator": "  ",
+    "color": {
+      "keys": "38;2;122;162;247",
+      "title": "38;2;187;154;247",
+      "output": "38;2;192;202;245",
+      "separator": "38;2;86;95;137"
+    },
+    "key": { "width": 11 }
+  },
+  "modules": [
+    "title",
+    { "type": "separator", "string": "─" },
+    { "type": "os",         "key": "os" },
+    { "type": "host",       "key": "host" },
+    { "type": "kernel",     "key": "kernel" },
+    { "type": "initsystem", "key": "init" },
+    { "type": "uptime",     "key": "uptime" },
+    { "type": "packages",   "key": "packages" },
+    { "type": "shell",      "key": "shell" },
+    { "type": "wm",         "key": "wm" },
+    { "type": "terminal",   "key": "terminal" },
+    { "type": "cpu",        "key": "cpu" },
+    { "type": "gpu",        "key": "gpu" },
+    { "type": "memory",     "key": "memory" },
+    { "type": "swap",       "key": "swap" },
+    { "type": "disk",       "key": "disk" },
+    "break",
+    { "type": "colors", "symbol": "circle" }
+  ]
+}
+EOF
+  if id gnu >/dev/null 2>&1; then
+    mkdir -p /home/gnu/.config/fastfetch
+    install -m644 /etc/xdg/fastfetch/config.jsonc /home/gnu/.config/fastfetch/config.jsonc
+    chown -R gnu:gnu /home/gnu/.config/fastfetch
+  fi
+}
+
+# OpenDoas: /etc/doas.conf for wheel, setuid bit, gnu in wheel.
+# The phase-1 build uses --with-timestamp, so persist should work; fall back
+# if this binary rejects it.
+install_doas() {
+  groupadd -f wheel
+  if id gnu >/dev/null 2>&1; then
+    usermod -aG wheel gnu 2>/dev/null || true
+  fi
+
+  local doas_bin=""
+  if [[ -x /usr/bin/doas ]]; then
+    doas_bin=/usr/bin/doas
+  elif command -v doas >/dev/null 2>&1; then
+    doas_bin=$(command -v doas)
+  fi
+  if [[ -n "$doas_bin" ]]; then
+    chown root:root "$doas_bin"
+    chmod 4755 "$doas_bin"
+  fi
+
+  # setenv keeps DISPLAY and XAUTHORITY so `doas` in X can use gnu's cookie.
+  local rule="permit persist setenv { XAUTHORITY DISPLAY } :wheel"
+  if [[ -n "$doas_bin" ]]; then
+    local probe
+    probe=$(mktemp)
+    chown root:root "$probe" 2>/dev/null || true
+    chmod 0400 "$probe"
+    printf '%s\n' "$rule" > "$probe"
+    if ! "$doas_bin" -C "$probe" >/dev/null 2>&1; then
+      printf '%s\n' "permit setenv { XAUTHORITY DISPLAY } :wheel" > "$probe"
+      if "$doas_bin" -C "$probe" >/dev/null 2>&1; then
+        rule="permit setenv { XAUTHORITY DISPLAY } :wheel"
+      fi
+    fi
+    rm -f "$probe"
+  fi
+
+  printf '%s\n' "$rule" > /etc/doas.conf
+  chown root:root /etc/doas.conf
+  chmod 0400 /etc/doas.conf
+}
+
+# Swedish keyboard: Xkb "se" for X, kbd "sv-latin1" for the VTs (kbd 2.8.0
+# ships /usr/share/keymaps/i386/qwerty/sv-latin1.map.gz).
+install_swedish_keyboard() {
+  mkdir -p /etc/sysconfig /etc/X11/xorg.conf.d
+  cat > /etc/sysconfig/console << 'EOF'
+KEYMAP=sv-latin1
+EOF
+  cat > /etc/X11/xorg.conf.d/00-keyboard.conf << 'EOF'
+Section "InputClass"
+    Identifier "system-keyboard"
+    MatchIsKeyboard "on"
+    Option "XkbLayout" "se"
+    Option "XkbModel" "pc105"
+EndSection
+EOF
+}
+
+# Directory of this script (libre/). Used to find sources.sha256.
+LIBRE_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+find_sha256_manifest() {
+  local m
+  if [[ -n "${LIBRE_SHA256_MANIFEST:-}" && -f "$LIBRE_SHA256_MANIFEST" ]]; then
+    printf '%s\n' "$LIBRE_SHA256_MANIFEST"
+    return 0
+  fi
+  for m in \
+    "${LIBRE_SELF_DIR:-}/sources.sha256" \
+    "$(dirname "${BASH_SOURCE[0]}")/sources.sha256" \
+    /tmp/sources.sha256 \
+    /sources/sources.sha256 \
+    "${LFS:-/mnt/lfs}/sources/sources.sha256" \
+    /root/legenddots/libre/sources.sha256
+  do
+    [[ -n "$m" && -f "$m" ]] && { printf '%s\n' "$m"; return 0; }
+  done
+  return 1
+}
+
+verify_source() {
+  local f="$1" base manifest expected actual
+  [[ -e "$f" ]] || die "missing source: $f"
+  base=$(basename "$f")
+  manifest=$(find_sha256_manifest) || die "SHA-256 manifest not found (needed for $base)"
+  expected=$(awk -v b="$base" 'NF>=2 && $1 !~ /^#/ && $2==b {print $1; exit}' "$manifest")
+  [[ -n "$expected" ]] || die "no SHA-256 in the manifest for $base"
+  actual=$(sha256sum -- "$f" | awk '{print $1}')
+  [[ "$actual" == "$expected" ]] || die "SHA-256 mismatch for $base (expected $expected, got $actual)"
+}
+
+# Copy the verify helpers into a generated script (phase12 / chroot).
+install_verify_fns() {
+  local dest="$1"
+  {
+    echo '#!/bin/bash'
+    echo 'die() { echo -e "  ✗ $*" >&2; exit 1; }'
+    declare -f find_sha256_manifest
+    declare -f verify_source
+  } > "$dest"
+}
+
+install_manifest_on_target() {
+  local man
+  man=$(find_sha256_manifest) || die "SHA-256 manifest not found"
+  mkdir -p "${LFS}/sources"
+  cp -f "$man" "$LFS/sources/sources.sha256"
+  chmod a+r "$LFS/sources/sources.sha256"
+  export LIBRE_SHA256_MANIFEST="$LFS/sources/sources.sha256"
+}
+
+# =============================================================================
+# PHASE DETECTION
+# =============================================================================
+LFS=/mnt/lfs
+
+if grep -qx "lfs_complete" /etc/libre-setup.state 2>/dev/null; then
+    LFS_DONE=true
+else
+    LFS_DONE=false
+fi
+
+# =============================================================================
+# PHASE 1 — LFS BASE SYSTEM (run from Gentoo host)
+# =============================================================================
+if [[ "$LFS_DONE" == false ]]; then
+
+LFS_DISK="${LFS_DISK:-}"
+LFS_TGT="x86_64-lfs-linux-gnu"
+MAKEFLAGS="${MAKEFLAGS:--j2}"
+
+if [[ -z "$LFS_DISK" ]]; then
+  echo "Available block devices:"
+  lsblk -d -o NAME,SIZE,TYPE | grep disk
+  read -rp "Target disk for LFS (e.g. /dev/sdb): " LFS_DISK
+fi
+[[ -b "$LFS_DISK" ]] || die "$LFS_DISK is not a block device"
+
+HOST_STATE=/var/log/lfs-host.state
+touch "$HOST_STATE"
+step_done() { grep -qx "$1" "$HOST_STATE"; }
+mark_step()  { echo "$1" >> "$HOST_STATE"; }
+
+# ── Host validation ──────────────────────────────────────────────────────────
+header "Validating host"
+
+declare -A HOST_PKGS=(
+  [gcc]="sys-devel/gcc"
+  [g++]="sys-devel/gcc"
+  [make]="sys-devel/make"
+  [bison]="sys-devel/bison"
+  [flex]="sys-devel/flex"
+  [gawk]="sys-apps/gawk"
+  [grep]="sys-apps/grep"
+  [gzip]="app-arch/gzip"
+  [m4]="sys-devel/m4"
+  [perl]="dev-lang/perl"
+  [python3]="dev-lang/python"
+  [tar]="app-arch/tar"
+  [xz]="app-arch/xz-utils"
+  [parted]="sys-block/parted"
+  [mkswap]="sys-apps/util-linux"
+  [mke2fs]="sys-fs/e2fsprogs"
+  [blkid]="sys-apps/util-linux"
+)
+missing=()
+for cmd in "${!HOST_PKGS[@]}"; do
+  command -v "$cmd" &>/dev/null || missing+=("${HOST_PKGS[$cmd]} (provides $cmd)")
+done
+if (( ${#missing[@]} )); then
+  echo "Missing host tools. Run: emerge -av ${missing[*]%% *}" >&2
+  for m in "${missing[@]}"; do echo "  $m" >&2; done
+  exit 1
+fi
+
+# Check for mkfs.fat (dosfstools) — may be mkdosfs on older systems
+if ! command -v mkfs.fat &>/dev/null && ! command -v mkdosfs &>/dev/null; then
+  die "Missing mkfs.fat — emerge sys-fs/dosfstools"
+fi
+MKFSFAT=$(command -v mkfs.fat || command -v mkdosfs)
+
+# Require wget or curl
+if command -v wget &>/dev/null; then
+  dl() { wget -q --show-progress --timeout=30 --tries=3 -c -O "$1" "$2"; }
+elif command -v curl &>/dev/null; then
+  dl() { curl -fL --progress-bar --connect-timeout 30 --retry 2 -C - -o "$1" "$2"; }
+else
+  die "Neither wget nor curl found — emerge net-misc/wget"
+fi
+
+[[ $(gcc -dumpmachine) == x86_64* ]] || die "Host must be x86_64"
+python3 -c 'import sys; assert sys.version_info >= (3,4)' 2>/dev/null \
+  || die "python3 >= 3.4 required"
+awk --version 2>&1 | grep -q "GNU Awk" || die "gawk (GNU Awk) required — not mawk/nawk"
+info "Host OK"
+
+# ── Disk ─────────────────────────────────────────────────────────────────────
+if ! step_done disk; then
+  header "Partitioning $LFS_DISK"
+  warn "This will WIPE $LFS_DISK. Ctrl-C to abort. Sleeping 5s..."
+  sleep 5
+
+  parted -s "$LFS_DISK" mklabel gpt
+  parted -s "$LFS_DISK" mkpart ESP      fat32    1MiB   513MiB
+  parted -s "$LFS_DISK" mkpart swap linux-swap 513MiB  4609MiB
+  parted -s "$LFS_DISK" mkpart root    ext4    4609MiB  100%
+  parted -s "$LFS_DISK" set 1 esp on
+
+  if [[ "$LFS_DISK" == *nvme* || "$LFS_DISK" == *mmcblk* ]]; then
+    EFI="${LFS_DISK}p1"; SWAP="${LFS_DISK}p2"; ROOT="${LFS_DISK}p3"
+  else
+    EFI="${LFS_DISK}1";  SWAP="${LFS_DISK}2";  ROOT="${LFS_DISK}3"
+  fi
+
+  "$MKFSFAT" -F32 "$EFI"
+  mkswap        "$SWAP"
+  mkfs.ext4 -L LFS "$ROOT"
+
+  swapon "$SWAP"
+  mkdir -p "$LFS"
+  mount "$ROOT" "$LFS"
+  mkdir -p "$LFS/boot/efi"
+  mount "$EFI" "$LFS/boot/efi"
+
+  cat > /var/log/lfs-parts.env << EOF
+LFS_DISK=$LFS_DISK
+EFI=$EFI
+SWAP=$SWAP
+ROOT=$ROOT
+EOF
+  mark_step disk
+fi
+
+source /var/log/lfs-parts.env 2>/dev/null || true
+mountpoint -q "$LFS" || { mount "${ROOT}" "$LFS"; mount "${EFI}" "$LFS/boot/efi"; }
+
+# ── Sources ──────────────────────────────────────────────────────────────────
+if ! step_done sources || [[ ! -s "$LFS/sources/coreutils-9.7-i18n-1.patch" || ! -s "$LFS/sources/expect-5.45.4-gcc15-1.patch" || ! -s "$LFS/sources/tzdata2025b.tar.gz" || ! -s "$LFS/sources/fibers-1.3.1.tar.gz" || ! -s "$LFS/sources/grub-2.14.tar.xz" ]]; then
+  header "Downloading GNU/Linux-libre sources"
+  # On the Guix builder the 'networking' service is up before DHCP has a lease,
+  # so the first fetches fail instantly. Wait (up to ~2 min) until a mirror answers.
+  for i in $(seq 1 24); do
+    { wget -q --spider --timeout=10 https://www.linuxfromscratch.org/ \
+      || curl -sfI --max-time 10 -o /dev/null https://www.linuxfromscratch.org/; } >/dev/null 2>&1 && break
+    (( i == 1 )) && info "Waiting for the network…"
+    sleep 5
+  done
+  mkdir -p "$LFS/sources"
+  chmod a+wt "$LFS/sources"
+
+  declare -A PKGS=(
+    ["binutils-2.45.tar.xz"]="https://sourceware.org/pub/binutils/releases/binutils-2.45.tar.xz"
+    ["gcc-15.2.0.tar.xz"]="https://ftp.gnu.org/gnu/gcc/gcc-15.2.0/gcc-15.2.0.tar.xz"
+    ["linux-libre-6.16-gnu.tar.xz"]="https://linux-libre.fsfla.org/pub/linux-libre/releases/6.16-gnu/linux-libre-6.16-gnu.tar.xz"
+    ["glibc-2.42.tar.xz"]="https://ftp.gnu.org/gnu/glibc/glibc-2.42.tar.xz"
+    ["mpfr-4.2.2.tar.xz"]="https://ftp.gnu.org/gnu/mpfr/mpfr-4.2.2.tar.xz"
+    ["gmp-6.3.0.tar.xz"]="https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz"
+    ["mpc-1.3.1.tar.gz"]="https://ftp.gnu.org/gnu/mpc/mpc-1.3.1.tar.gz"
+    ["m4-1.4.20.tar.xz"]="https://ftp.gnu.org/gnu/m4/m4-1.4.20.tar.xz"
+    ["ncurses-6.5-20250809.tgz"]="https://ftp.osuosl.org/pub/lfs/lfs-packages/12.4/ncurses-6.5-20250809.tgz"
+    ["bash-5.3.tar.gz"]="https://ftp.gnu.org/gnu/bash/bash-5.3.tar.gz"
+    ["coreutils-9.7.tar.xz"]="https://ftp.gnu.org/gnu/coreutils/coreutils-9.7.tar.xz"
+    ["diffutils-3.12.tar.xz"]="https://ftp.gnu.org/gnu/diffutils/diffutils-3.12.tar.xz"
+    ["file-5.46.tar.gz"]="https://astron.com/pub/file/file-5.46.tar.gz"
+    ["findutils-4.10.0.tar.xz"]="https://ftp.gnu.org/gnu/findutils/findutils-4.10.0.tar.xz"
+    ["gawk-5.3.2.tar.xz"]="https://ftp.gnu.org/gnu/gawk/gawk-5.3.2.tar.xz"
+    ["grep-3.12.tar.xz"]="https://ftp.gnu.org/gnu/grep/grep-3.12.tar.xz"
+    ["gzip-1.14.tar.xz"]="https://ftp.gnu.org/gnu/gzip/gzip-1.14.tar.xz"
+    ["make-4.4.1.tar.gz"]="https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz"
+    ["patch-2.8.tar.xz"]="https://ftp.gnu.org/gnu/patch/patch-2.8.tar.xz"
+    ["sed-4.9.tar.xz"]="https://ftp.gnu.org/gnu/sed/sed-4.9.tar.xz"
+    ["tar-1.35.tar.xz"]="https://ftp.gnu.org/gnu/tar/tar-1.35.tar.xz"
+    ["xz-5.8.1.tar.xz"]="https://github.com/tukaani-project/xz/releases/download/v5.8.1/xz-5.8.1.tar.xz"
+    ["gettext-0.26.tar.xz"]="https://ftp.gnu.org/gnu/gettext/gettext-0.26.tar.xz"
+    ["bison-3.8.2.tar.xz"]="https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz"
+    ["perl-5.42.0.tar.xz"]="https://www.cpan.org/src/5.0/perl-5.42.0.tar.xz"
+    ["Python-3.13.7.tar.xz"]="https://www.python.org/ftp/python/3.13.7/Python-3.13.7.tar.xz"
+    ["texinfo-7.2.tar.xz"]="https://ftp.gnu.org/gnu/texinfo/texinfo-7.2.tar.xz"
+    ["util-linux-2.41.1.tar.xz"]="https://www.kernel.org/pub/linux/utils/util-linux/v2.41/util-linux-2.41.1.tar.xz"
+    ["zlib-1.3.1.tar.gz"]="https://zlib.net/fossils/zlib-1.3.1.tar.gz"
+    ["bzip2-1.0.8.tar.gz"]="https://www.sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz"
+    ["lz4-1.10.0.tar.gz"]="https://github.com/lz4/lz4/releases/download/v1.10.0/lz4-1.10.0.tar.gz"
+    ["zstd-1.5.7.tar.gz"]="https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz"
+    ["readline-8.3.tar.gz"]="https://ftp.gnu.org/gnu/readline/readline-8.3.tar.gz"
+    ["bc-7.0.3.tar.xz"]="https://github.com/gavinhoward/bc/releases/download/7.0.3/bc-7.0.3.tar.xz"
+    ["flex-2.6.4.tar.gz"]="https://github.com/westes/flex/releases/download/v2.6.4/flex-2.6.4.tar.gz"
+    ["tcl8.6.16-src.tar.gz"]="https://downloads.sourceforge.net/tcl/tcl8.6.16-src.tar.gz"
+    ["expect5.45.4.tar.gz"]="https://downloads.sourceforge.net/expect/expect5.45.4.tar.gz"
+    ["dejagnu-1.6.3.tar.gz"]="https://ftp.gnu.org/gnu/dejagnu/dejagnu-1.6.3.tar.gz"
+    ["pkgconf-2.5.1.tar.xz"]="https://distfiles.ariadne.space/pkgconf/pkgconf-2.5.1.tar.xz"
+    ["attr-2.5.2.tar.gz"]="https://download.savannah.gnu.org/releases/attr/attr-2.5.2.tar.gz"
+    ["acl-2.3.2.tar.xz"]="https://download.savannah.gnu.org/releases/acl/acl-2.3.2.tar.xz"
+    ["libcap-2.76.tar.xz"]="https://www.kernel.org/pub/linux/libs/security/linux-privs/libcap2/libcap-2.76.tar.xz"
+    ["libxcrypt-4.4.38.tar.xz"]="https://github.com/besser82/libxcrypt/releases/download/v4.4.38/libxcrypt-4.4.38.tar.xz"
+    ["shadow-4.18.0.tar.xz"]="https://github.com/shadow-maint/shadow/releases/download/4.18.0/shadow-4.18.0.tar.xz"
+    ["psmisc-23.7.tar.xz"]="https://downloads.sourceforge.net/psmisc/psmisc-23.7.tar.xz"
+    ["libtool-2.5.4.tar.xz"]="https://ftp.gnu.org/gnu/libtool/libtool-2.5.4.tar.xz"
+    ["gdbm-1.26.tar.gz"]="https://ftp.gnu.org/gnu/gdbm/gdbm-1.26.tar.gz"
+    ["gperf-3.3.tar.gz"]="https://ftp.gnu.org/gnu/gperf/gperf-3.3.tar.gz"
+    ["expat-2.7.1.tar.xz"]="https://github.com/libexpat/libexpat/releases/download/R_2_7_1/expat-2.7.1.tar.xz"
+    ["inetutils-2.6.tar.xz"]="https://ftp.gnu.org/gnu/inetutils/inetutils-2.6.tar.xz"
+    ["less-679.tar.gz"]="https://www.greenwoodsoftware.com/less/less-679.tar.gz"
+    ["XML-Parser-2.47.tar.gz"]="https://cpan.metacpan.org/authors/id/T/TO/TODDR/XML-Parser-2.47.tar.gz"
+    ["intltool-0.51.0.tar.gz"]="https://launchpad.net/intltool/trunk/0.51.0/+download/intltool-0.51.0.tar.gz"
+    ["autoconf-2.72.tar.xz"]="https://ftp.gnu.org/gnu/autoconf/autoconf-2.72.tar.xz"
+    ["automake-1.18.1.tar.xz"]="https://ftp.gnu.org/gnu/automake/automake-1.18.1.tar.xz"
+    ["openssl-3.5.2.tar.gz"]="https://www.openssl.org/source/openssl-3.5.2.tar.gz"
+    ["kmod-34.2.tar.xz"]="https://www.kernel.org/pub/linux/utils/kernel/kmod/kmod-34.2.tar.xz"
+    ["elfutils-0.193.tar.bz2"]="https://sourceware.org/ftp/elfutils/0.193/elfutils-0.193.tar.bz2"
+    ["libffi-3.5.2.tar.gz"]="https://github.com/libffi/libffi/releases/download/v3.5.2/libffi-3.5.2.tar.gz"
+    ["wheel-0.46.1.tar.gz"]="https://pypi.org/packages/source/w/wheel/wheel-0.46.1.tar.gz"
+    ["flit_core-3.12.0.tar.gz"]="https://pypi.org/packages/source/f/flit_core/flit_core-3.12.0.tar.gz"
+    ["markupsafe-3.0.2.tar.gz"]="https://files.pythonhosted.org/packages/source/M/MarkupSafe/markupsafe-3.0.2.tar.gz"
+    ["jinja2-3.1.6.tar.gz"]="https://files.pythonhosted.org/packages/source/J/Jinja2/jinja2-3.1.6.tar.gz"
+    ["packaging-25.0.tar.gz"]="https://files.pythonhosted.org/packages/source/p/packaging/packaging-25.0.tar.gz"
+    ["setuptools-80.9.0.tar.gz"]="https://files.pythonhosted.org/packages/source/s/setuptools/setuptools-80.9.0.tar.gz"
+    ["ninja-1.13.1.tar.gz"]="https://github.com/ninja-build/ninja/archive/refs/tags/v1.13.1.tar.gz"
+    ["meson-1.8.3.tar.gz"]="https://github.com/mesonbuild/meson/releases/download/1.8.3/meson-1.8.3.tar.gz"
+    ["check-0.15.2.tar.gz"]="https://github.com/libcheck/check/releases/download/0.15.2/check-0.15.2.tar.gz"
+    ["groff-1.23.0.tar.gz"]="https://ftp.gnu.org/gnu/groff/groff-1.23.0.tar.gz"
+    ["iproute2-6.16.0.tar.xz"]="https://www.kernel.org/pub/linux/utils/net/iproute2/iproute2-6.16.0.tar.xz"
+    ["kbd-2.8.0.tar.xz"]="https://www.kernel.org/pub/linux/utils/kbd/kbd-2.8.0.tar.xz"
+    ["libpipeline-1.5.8.tar.gz"]="https://download.savannah.gnu.org/releases/libpipeline/libpipeline-1.5.8.tar.gz"
+    ["vim-9.1.1629.tar.gz"]="https://github.com/vim/vim/archive/refs/tags/v9.1.1629.tar.gz"
+    ["eudev-3.2.14.tar.gz"]="https://github.com/eudev-project/eudev/releases/download/v3.2.14/eudev-3.2.14.tar.gz"
+    ["man-db-2.13.1.tar.xz"]="https://download.savannah.gnu.org/releases/man-db/man-db-2.13.1.tar.xz"
+    ["man-pages-6.15.tar.xz"]="https://www.kernel.org/pub/linux/docs/man-pages/man-pages-6.15.tar.xz"
+    ["procps-ng-4.0.5.tar.xz"]="https://sourceforge.net/projects/procps-ng/files/Production/procps-ng-4.0.5.tar.xz"
+    ["e2fsprogs-1.47.3.tar.gz"]="https://downloads.sourceforge.net/project/e2fsprogs/e2fsprogs/v1.47.3/e2fsprogs-1.47.3.tar.gz"
+    ["sysklogd-2.7.2.tar.gz"]="https://github.com/troglobit/sysklogd/releases/download/v2.7.2/sysklogd-2.7.2.tar.gz"
+    ["libatomic_ops-7.8.2.tar.gz"]="https://github.com/ivmai/libatomic_ops/releases/download/v7.8.2/libatomic_ops-7.8.2.tar.gz"
+    ["gc-8.2.8.tar.gz"]="https://github.com/ivmai/bdwgc/releases/download/v8.2.8/gc-8.2.8.tar.gz"
+    ["libunistring-1.3.tar.xz"]="https://ftp.gnu.org/gnu/libunistring/libunistring-1.3.tar.xz"
+    ["guile-3.0.10.tar.xz"]="https://ftp.gnu.org/gnu/guile/guile-3.0.10.tar.xz"
+    ["fibers-1.3.1.tar.gz"]="https://github.com/wingo/fibers/releases/download/v1.3.1/fibers-1.3.1.tar.gz"  # shepherd 0.10 needs Guile Fibers
+    ["shepherd-0.10.5.tar.gz"]="https://ftp.gnu.org/gnu/shepherd/shepherd-0.10.5.tar.gz"  # 0.10.7 never existed; last 0.10.x (keeps the GOOPS <service> API init.scm uses)
+    ["grub-2.14.tar.xz"]="https://ftp.gnu.org/gnu/grub/grub-2.14.tar.xz"  # GNU GRUB, UEFI bootloader (the VM boots OVMF)
+    ["iana-etc-20250807.tar.gz"]="https://github.com/Mic92/iana-etc/releases/download/20250807/iana-etc-20250807.tar.gz"
+    ["cmake-3.30.2.tar.gz"]="https://cmake.org/files/v3.30/cmake-3.30.2.tar.gz"
+    ["git-2.46.0.tar.xz"]="https://www.kernel.org/pub/software/scm/git/git-2.46.0.tar.xz"
+    ["wget-1.24.5.tar.gz"]="https://ftp.gnu.org/gnu/wget/wget-1.24.5.tar.gz"
+    ["zsh-5.9.tar.xz"]="https://www.zsh.org/pub/old/zsh-5.9.tar.xz"
+    ["opendoas-6.8.2.tar.gz"]="https://github.com/Duncaen/OpenDoas/releases/download/v6.8.2/opendoas-6.8.2.tar.gz"
+    ["curl-8.9.1.tar.xz"]="https://curl.se/download/curl-8.9.1.tar.xz"
+    ["tzdata2025b.tar.gz"]="https://www.iana.org/time-zones/repository/releases/tzdata2025b.tar.gz"
+  )
+
+  # Try the listed URL, then the GNU mirror network (ftp.gnu.org itself is often
+  # slow/unreachable), then the LFS package mirror. Download to .part so a failed
+  # or interrupted fetch never leaves a truncated file that a resume would skip.
+  fetch_src() {  # fetch_src <out> <url>
+    local out="$1" url="$2" f u
+    f=$(basename "$out")
+    local cands=("$url")
+    [[ $url == https://ftp.gnu.org/gnu/* ]] && cands+=("https://ftpmirror.gnu.org/gnu/${url#https://ftp.gnu.org/gnu/}")
+    cands+=("https://ftp.osuosl.org/pub/lfs/lfs-packages/12.4/$f")
+    for u in "${cands[@]}"; do
+      if dl "$out.part" "$u" && [[ -s "$out.part" ]]; then mv -f "$out.part" "$out"; return 0; fi
+      rm -f "$out.part"
+    done
+    return 1
+  }
+  failed=()
+  for f in "${!PKGS[@]}"; do
+    out="$LFS/sources/$f"
+    if [[ -s "$out" ]]; then
+      verify_source "$out"
+      continue
+    fi
+    info "Downloading $f..."
+    if fetch_src "$out" "${PKGS[$f]}"; then
+      verify_source "$out"
+    else
+      warn "Failed: $f"; failed+=("$f")
+    fi
+  done
+
+  for url in \
+    "https://www.linuxfromscratch.org/patches/lfs/12.4/bzip2-1.0.8-install_docs-1.patch" \
+    "https://www.linuxfromscratch.org/patches/lfs/12.4/glibc-2.42-fhs-1.patch" \
+    "https://www.linuxfromscratch.org/patches/lfs/12.4/kbd-2.8.0-backspace-1.patch" \
+    "https://www.linuxfromscratch.org/patches/lfs/12.4/coreutils-9.7-upstream_fix-1.patch" \
+    "https://www.linuxfromscratch.org/patches/lfs/12.4/coreutils-9.7-i18n-1.patch" \
+    "https://www.linuxfromscratch.org/patches/lfs/12.4/expect-5.45.4-gcc15-1.patch"; do
+    out="$LFS/sources/$(basename "$url")"
+    if [[ -s "$out" ]]; then
+      verify_source "$out"
+    else
+      fetch_src "$out" "$url" || { warn "Failed patch: $(basename "$url")"; failed+=("$(basename "$url")"); continue; }
+      verify_source "$out"
+    fi
+  done
+
+  # Don't checkpoint a half-downloaded source set: re-running retries the rest.
+  (( ${#failed[@]} == 0 )) || die "${#failed[@]} source(s) failed to download: ${failed[*]} — re-run to retry"
+  install_manifest_on_target
+  mark_step sources
+fi
+# Keep the manifest on the target on resume, so later bpkg/fetch can verify.
+if [[ -d "${LFS:-}/sources" ]]; then
+  install_manifest_on_target
+fi
+
+# ── LFS directory layout + lfs user ─────────────────────────────────────────
+if ! step_done lfs_env; then
+  header "Setting up LFS build environment"
+  mkdir -pv "$LFS"/{etc,var} "$LFS/usr"/{bin,lib,sbin}
+  for d in bin lib sbin; do ln -sfv "usr/$d" "$LFS/$d" 2>/dev/null || true; done
+  mkdir -pv "$LFS/lib64" "$LFS/tools"
+
+  groupadd -f lfs
+  useradd -s /bin/bash -g lfs -m -k /dev/null lfs 2>/dev/null || true
+  chown -v lfs "$LFS/"{usr{,/*},lib,lib64,var,etc,bin,sbin,tools,sources}
+  mark_step lfs_env
+fi
+
+# lfs dotfiles: rewritten on every run (cheap), so a resume picks up a fixed
+# environment or a different JOBS instead of the one frozen at first run.
+cat > /home/lfs/.bash_profile << 'EOF'
+exec env -i HOME=$HOME TERM=$TERM PS1='\u:\w\$ ' /bin/bash
+EOF
+cat > /home/lfs/.bashrc << EOF
+set +h
+umask 022
+LFS=$LFS
+LC_ALL=POSIX
+LFS_TGT=$LFS_TGT
+PATH=/usr/bin
+if [ ! -L /bin ]; then PATH=/bin:\$PATH; fi
+PATH=\$LFS/tools/bin:\$PATH
+# Guix System host (the run-vm-guix.sh builder): no /usr/bin toolchain, the
+# host tools live in the system profile — append it, after the LFS tools, with
+# the host-compiler wrappers (see below) in front of the real gcc.
+if [ -d /run/current-system/profile/bin ]; then PATH=\$PATH:/home/lfs/guix-host-cc:/run/current-system/profile/bin:/run/current-system/profile/sbin; fi
+CONFIG_SITE=\$LFS/usr/share/config.site
+export LFS LC_ALL LFS_TGT PATH CONFIG_SITE
+MAKEFLAGS="$MAKEFLAGS"
+export MAKEFLAGS
+EOF
+chown lfs /home/lfs/.bash_profile /home/lfs/.bashrc
+
+# Guix System host: Guix's gcc only finds the kernel headers (linux/limits.h…)
+# and profile libs through C_INCLUDE_PATH/CPLUS_INCLUDE_PATH/LIBRARY_PATH, which
+# the clean lfs environment doesn't have — configure then dies with 'C
+# preprocessor "/lib/cpp" fails sanity check'. Exporting them globally would leak
+# host headers into the $LFS_TGT cross-compiler, so wrap just the HOST compiler.
+if [[ -d /run/current-system/profile/bin ]]; then
+  GP=/run/current-system/profile
+  mkdir -p /home/lfs/guix-host-cc
+  # Guix's gcc is newer than the book's (16.x vs 15.x) and defaults C++ to
+  # C++20, where u8"" literals are char8_t — GCC 15's libcody then fails with
+  # "no matching function for call to 'S2C(const char8_t [2])'". Pin the HOST
+  # C++ compiler to the dialect GCC 15 itself defaults to; later -std= flags
+  # from a package's own build still override it.
+  for t in gcc:gcc cc:gcc g++:g++ c++:g++ cpp:cpp; do
+    case "${t%%:*}" in g++|c++) std=-std=gnu++17 ;; *) std= ;; esac
+    cat > "/home/lfs/guix-host-cc/${t%%:*}" << EOF
+#!$GP/bin/bash
+export C_INCLUDE_PATH="$GP/include\${C_INCLUDE_PATH:+:\$C_INCLUDE_PATH}"
+export CPLUS_INCLUDE_PATH="$GP/include/c++:$GP/include\${CPLUS_INCLUDE_PATH:+:\$CPLUS_INCLUDE_PATH}"
+export LIBRARY_PATH="$GP/lib\${LIBRARY_PATH:+:\$LIBRARY_PATH}"
+exec $GP/bin/${t#*:} $std "\$@"
+EOF
+    chmod 755 "/home/lfs/guix-host-cc/${t%%:*}"
+  done
+  chown -R lfs /home/lfs/guix-host-cc
+fi
+
+# =============================================================================
+# PHASE 1a — Cross-toolchain + Temporary Tools (runs as lfs user)
+# =============================================================================
+install_verify_fns /tmp/libre-verify.sh
+chmod a+r /tmp/libre-verify.sh "$LFS/sources/sources.sha256" 2>/dev/null || true
+cat > /tmp/lfs-phase12.sh << 'PHASE12'
+#!/bin/bash
+set -euo pipefail
+source ~/.bashrc
+# shellcheck disable=SC1091
+source /tmp/libre-verify.sh
+export LIBRE_SHA256_MANIFEST="${LIBRE_SHA256_MANIFEST:-$LFS/sources/sources.sha256}"
+
+LFS="${LFS:-/mnt/lfs}"
+LFS_TGT="${LFS_TGT:-x86_64-lfs-linux-gnu}"
+export SRC="$LFS/sources"   # exported: the per-package "bash -c" snippets use \$SRC
+MAKEFLAGS="${MAKEFLAGS:--j3}"
+
+STATE="$HOME/.lfs-phase12.state"
+touch "$STATE"
+is_done() { grep -qx "$1" "$STATE"; }  # NB: "done" is a bash reserved word
+mark() { echo "$1" >> "$STATE"; }
+
+bpkg() {
+  local arc="$1"; shift
+  verify_source "$arc"
+  local d; d=$(mktemp -d "$SRC/build.XXXXXX")
+  tar -xf "$arc" -C "$d" --strip-components=1
+  pushd "$d" >/dev/null
+  # Fail fast: the per-package snippets are "bash -c '...'" with several
+  # commands; without -e a failed "make" fell through to later lines (e.g. the
+  # limits.h step after a broken GCC pass 1). Run them with -e and keep a log.
+  if [[ "${1:-}" == bash && "${2:-}" == -c ]]; then shift; set -- bash -e -o pipefail "$@"; fi
+  local log; log="$SRC/logs/$(basename "$arc").log"
+  mkdir -p "$SRC/logs"
+  local rc=0
+  "$@" > >(tee "$log") 2>&1 || rc=$?
+  popd >/dev/null
+  if (( rc != 0 )); then
+    echo "!!! $(basename "$arc") failed (exit $rc) — last 40 lines of $log:" >&2
+    echo "    (build dir kept: $d; first errors: grep -n 'error' $log | head)" >&2
+    tail -n 40 "$log" >&2
+    return "$rc"
+  fi
+  rm -rf "$d"
+}
+
+# ── Phase 1: Cross-toolchain ──────────────────────────────────────────────────
+
+if ! is_done binutils_p1; then
+  echo "==> Binutils (pass 1)"
+  bpkg "$SRC/binutils-2.45.tar.xz" bash -c "
+    mkdir build; cd build
+    ../configure --prefix=\$LFS/tools --with-sysroot=\$LFS --target=\$LFS_TGT \
+      --disable-nls --enable-gprofng=no --disable-werror \
+      --enable-new-dtags --enable-default-hash-style=gnu
+    make \$MAKEFLAGS; make install
+  "
+  mark binutils_p1
+fi
+
+if ! is_done gcc_p1; then
+  echo "==> GCC (pass 1)"
+  bpkg "$SRC/gcc-15.2.0.tar.xz" bash -c "
+    verify_source \$SRC/mpfr-4.2.2.tar.xz; tar -xf \$SRC/mpfr-4.2.2.tar.xz; mv mpfr-4.2.2 mpfr
+    verify_source \$SRC/gmp-6.3.0.tar.xz; tar -xf \$SRC/gmp-6.3.0.tar.xz; mv gmp-6.3.0  gmp
+    verify_source \$SRC/mpc-1.3.1.tar.gz; tar -xf \$SRC/mpc-1.3.1.tar.gz; mv mpc-1.3.1  mpc
+    sed -e '/m64=/s/lib64/lib/' -i.orig gcc/config/i386/t-linux64
+    mkdir build; cd build
+    ../configure --target=\$LFS_TGT --prefix=\$LFS/tools \
+      --with-glibc-version=2.42 --with-sysroot=\$LFS --with-newlib \
+      --without-headers --enable-default-pie --enable-default-ssp \
+      --disable-nls --disable-shared --disable-multilib --disable-threads \
+      --disable-libatomic --disable-libgomp --disable-libquadmath \
+      --disable-libssp --disable-libvtv --disable-libstdcxx \
+      --enable-languages=c,c++
+    make \$MAKEFLAGS; make install
+    cd ..
+    command -v \$LFS_TGT-gcc >/dev/null || { echo \"\$LFS_TGT-gcc not installed\" >&2; exit 1; }
+  "
+  mark gcc_p1
+fi
+
+# LFS 5.3: install the full internal limits.h into the cross gcc (gcc pass 1
+# only gets the stub, and later builds die with '#error "Assumed value of
+# MB_LEN_MAX wrong"'). Own step so a resume fixes an older, broken run: the
+# old code wrote it to .../limits.a (sed on libgcc.a) instead of
+# include/limits.h.
+if ! is_done gcc_p1_limits; then
+  echo "==> GCC (pass 1): full limits.h"
+  bpkg "$SRC/gcc-15.2.0.tar.xz" bash -c "
+    cat gcc/limitx.h gcc/glimits.h gcc/limity.h > \
+      \$(dirname \$(\$LFS_TGT-gcc -print-libgcc-file-name))/include/limits.h
+  "
+  mark gcc_p1_limits
+fi
+
+if ! is_done linux_headers; then
+  echo "==> Linux API headers"
+  bpkg "$SRC/linux-libre-6.16-gnu.tar.xz" bash -c "
+    make mrproper; make headers
+    find usr/include -type f ! -name '*.h' -delete
+    cp -rv usr/include \$LFS/usr
+  "
+  mark linux_headers
+fi
+
+if ! is_done glibc; then
+  echo "==> Glibc"
+  bpkg "$SRC/glibc-2.42.tar.xz" bash -c "
+    ln -sfnv ../lib/ld-linux-x86-64.so.2 \$LFS/lib64
+    ln -sfnv ../lib/ld-linux-x86-64.so.2 \$LFS/lib64/ld-lsb-x86-64.so.3
+    patch -Np1 -i \$SRC/glibc-2.42-fhs-1.patch
+    mkdir build; cd build
+    echo rootsbindir=/usr/sbin > configparms
+    ../configure --prefix=/usr --host=\$LFS_TGT \
+      --build=\$(../scripts/config.guess) --enable-kernel=5.4 \
+      --with-headers=\$LFS/usr/include --disable-nscd libc_cv_slibdir=/usr/lib
+    make \$MAKEFLAGS; make DESTDIR=\$LFS install
+    sed '/RTLDLIST=/s@/usr@@g' -i \$LFS/usr/bin/ldd
+  "
+  mark glibc
+fi
+
+if ! is_done libstdcxx_p1; then
+  echo "==> Libstdc++ (pass 1)"
+  bpkg "$SRC/gcc-15.2.0.tar.xz" bash -c "
+    mkdir build; cd build
+    ../libstdc++-v3/configure --host=\$LFS_TGT \
+      --build=\$(../config.guess) --prefix=/usr \
+      --disable-multilib --disable-nls --disable-libstdcxx-pch \
+      --with-gxx-include-dir=/tools/\$LFS_TGT/include/c++/15.2.0
+    make \$MAKEFLAGS; make DESTDIR=\$LFS install
+    rm -v \$LFS/usr/lib/lib{stdc++{,exp},supc++}.la
+  "
+  mark libstdcxx_p1
+fi
+
+# ── Phase 2: Temporary tools ──────────────────────────────────────────────────
+
+p2() {
+  local name="$1" arc="$2"; shift 2
+  is_done "$name" && return 0
+  echo "==> $name (temp)"
+  bpkg "$arc" "$@"
+  mark "$name"
+}
+
+p2 m4_tmp "$SRC/m4-1.4.20.tar.xz" bash -c "
+  ./configure --prefix=/usr --host=\$LFS_TGT --build=\$(build-aux/config.guess)
+  make \$MAKEFLAGS; make DESTDIR=\$LFS install
+"
+
+p2 ncurses_tmp "$SRC/ncurses-6.5-20250809.tgz" bash -c "
+  mkdir build; pushd build
+    ../configure --prefix=\$LFS/tools AWK=gawk
+    make -C include; make -C progs tic
+    install progs/tic \$LFS/tools/bin
+  popd
+  ./configure --prefix=/usr --host=\$LFS_TGT --build=\$(./config.guess) \
+    --mandir=/usr/share/man --with-manpage-format=normal \
+    --with-shared --without-normal --with-cxx-shared --without-debug \
+    --without-ada --disable-stripping AWK=gawk
+  make \$MAKEFLAGS; make DESTDIR=\$LFS install
+  ln -sv libncursesw.so \$LFS/usr/lib/libncurses.so
+  sed -e 's/^#if.*XOPEN.*$/#if 1/' -i \$LFS/usr/include/curses.h
+"
+
+p2 bash_tmp "$SRC/bash-5.3.tar.gz" bash -c "
+  ./configure --prefix=/usr --build=\$(sh support/config.guess) --host=\$LFS_TGT \
+    --without-bash-malloc
+  make \$MAKEFLAGS; make DESTDIR=\$LFS install
+  ln -sv bash \$LFS/bin/sh
+"
+
+p2 coreutils_tmp "$SRC/coreutils-9.7.tar.xz" bash -c "
+  ./configure --prefix=/usr --host=\$LFS_TGT --build=\$(build-aux/config.guess) \
+    --enable-install-program=hostname --enable-no-install-program=kill,uptime
+  make \$MAKEFLAGS; make DESTDIR=\$LFS install
+  mv -v \$LFS/usr/bin/chroot \$LFS/usr/sbin
+  mkdir -pv \$LFS/usr/share/man/man8
+  mv -v \$LFS/usr/share/man/man1/chroot.1 \$LFS/usr/share/man/man8/chroot.8
+  sed -i 's/\"1\"/\"8\"/' \$LFS/usr/share/man/man8/chroot.8
+"
+
+p2 file_tmp "$SRC/file-5.46.tar.gz" bash -c "
+  mkdir build; pushd build
+    ../configure --disable-bzlib --disable-libseccomp --disable-xzlib --disable-zlib
+    make \$MAKEFLAGS
+  popd
+  ./configure --prefix=/usr --host=\$LFS_TGT --build=\$(./config.guess)
+  make FILE_COMPILE=\$(pwd)/build/src/file \$MAKEFLAGS
+  make DESTDIR=\$LFS install
+  rm -v \$LFS/usr/lib/libmagic.la
+"
+
+# LFS 6.6: diffutils' strcasecmp check can't run when cross compiling.
+p2 diffutils_tmp "$SRC/diffutils-3.12.tar.xz" bash -c "
+  ./configure --prefix=/usr --host=\$LFS_TGT gl_cv_func_strcasecmp_works=y \
+    --build=\$(./build-aux/config.guess)
+  make \$MAKEFLAGS; make DESTDIR=\$LFS install
+"
+
+# LFS 6.8
+p2 findutils_tmp "$SRC/findutils-4.10.0.tar.xz" bash -c "
+  ./configure --prefix=/usr --localstatedir=/var/lib/locate \
+    --host=\$LFS_TGT --build=\$(build-aux/config.guess)
+  make \$MAKEFLAGS; make DESTDIR=\$LFS install
+"
+
+for pkg_args in \
+  "grep_tmp      $SRC/grep-3.12.tar.xz" \
+  "gzip_tmp      $SRC/gzip-1.14.tar.xz" \
+  "patch_tmp     $SRC/patch-2.8.tar.xz" \
+  "sed_tmp       $SRC/sed-4.9.tar.xz" \
+  "tar_tmp       $SRC/tar-1.35.tar.xz"; do
+  read -r name arc <<< "$pkg_args"
+  p2 "$name" "$arc" bash -c "
+    ./configure --prefix=/usr --host=\$LFS_TGT --build=\$(./build-aux/config.guess 2>/dev/null || ./config.guess)
+    make \$MAKEFLAGS; make DESTDIR=\$LFS install
+  "
+done
+
+p2 gawk_tmp "$SRC/gawk-5.3.2.tar.xz" bash -c "
+  sed -i 's/extras//' Makefile.in
+  ./configure --prefix=/usr --host=\$LFS_TGT --build=\$(./build-aux/config.guess)
+  make \$MAKEFLAGS; make DESTDIR=\$LFS install
+"
+
+p2 make_tmp "$SRC/make-4.4.1.tar.gz" bash -c "
+  ./configure --prefix=/usr --host=\$LFS_TGT --build=\$(./build-aux/config.guess) --without-guile
+  make \$MAKEFLAGS; make DESTDIR=\$LFS install
+"
+
+p2 xz_tmp "$SRC/xz-5.8.1.tar.xz" bash -c "
+  ./configure --prefix=/usr --host=\$LFS_TGT --build=\$(build-aux/config.guess) \
+    --disable-static --docdir=/usr/share/doc/xz-5.8.1
+  make \$MAKEFLAGS; make DESTDIR=\$LFS install
+  rm -v \$LFS/usr/lib/liblzma.la
+"
+
+p2 binutils_p2 "$SRC/binutils-2.45.tar.xz" bash -c "
+  sed '6031s/\$add_dir//' -i ltmain.sh
+  mkdir build; cd build
+  ../configure --prefix=/usr --build=\$(../config.guess) --host=\$LFS_TGT \
+    --disable-nls --enable-shared --enable-gprofng=no --disable-werror \
+    --enable-64-bit-bfd --enable-new-dtags --enable-default-hash-style=gnu
+  make \$MAKEFLAGS; make DESTDIR=\$LFS install
+  rm -v \$LFS/usr/lib/lib{bfd,ctf,ctf-nobfd,opcodes,sframe}.{a,la}
+"
+
+p2 gcc_p2 "$SRC/gcc-15.2.0.tar.xz" bash -c "
+  verify_source \$SRC/mpfr-4.2.2.tar.xz; tar -xf \$SRC/mpfr-4.2.2.tar.xz; mv mpfr-4.2.2 mpfr
+  verify_source \$SRC/gmp-6.3.0.tar.xz; tar -xf \$SRC/gmp-6.3.0.tar.xz; mv gmp-6.3.0  gmp
+  verify_source \$SRC/mpc-1.3.1.tar.gz; tar -xf \$SRC/mpc-1.3.1.tar.gz; mv mpc-1.3.1  mpc
+  sed -e '/m64=/s/lib64/lib/' -i.orig gcc/config/i386/t-linux64
+  sed '/thread_header =/s/@.*@/gthr-posix.h/' \
+    -i libgcc/Makefile.in libstdc++-v3/include/Makefile.in
+  mkdir build; cd build
+  ../configure --build=\$(../config.guess) --host=\$LFS_TGT --target=\$LFS_TGT \
+    LDFLAGS_FOR_TARGET=-L\$PWD/\$LFS_TGT/libgcc \
+    --prefix=/usr --with-build-sysroot=\$LFS --enable-default-pie \
+    --enable-default-ssp --disable-nls --disable-multilib \
+    --disable-libatomic --disable-libgomp --disable-libquadmath \
+    --disable-libssp --disable-libvtv --enable-languages=c,c++
+  make \$MAKEFLAGS; make DESTDIR=\$LFS install
+  ln -sv gcc \$LFS/usr/bin/cc
+"
+
+# LFS ch7.7-7.12 (Gettext, Bison, Perl, Python, Texinfo, Util-linux) are
+# built natively INSIDE the chroot (see the chroot script), not here: built
+# with the host compiler they would link against the host's libc/paths.
+
+find "$LFS/usr/lib" "$LFS/usr/lib64" -name '*.la' -delete 2>/dev/null || true
+echo "Phase 1 & 2 complete."
+PHASE12
+
+chmod +x /tmp/lfs-phase12.sh
+
+# (the bash check also re-runs it for state files from the old "su - lfs" bug,
+#  which marked phase12 done without building anything; the lfs script keeps
+#  its own per-package state, so a re-run only redoes what is missing)
+if ! step_done phase12 || [[ ! -x "$LFS/usr/bin/bash" ]]; then
+  header "Phase 1 & 2 — cross-toolchain + temp tools (as lfs user)"
+  # Not "su - lfs": a login shell sources ~/.bash_profile, whose LFS-style
+  # "exec env -i ... /bin/bash" replaces the shell before -c ever runs (the
+  # build silently did nothing). The script sources ~/.bashrc itself.
+  # ($BASH, not /bin/bash: a Guix System host has no /bin/bash)
+  su lfs -s "$BASH" -c "env -i HOME=/home/lfs TERM=${TERM:-dumb} $BASH /tmp/lfs-phase12.sh" \
+    || die "Phase 1 & 2 failed (re-run to resume)"
+  mark_step phase12
+fi
+
+# LFS 7.2: hand $LFS back to root (everything above was built as user lfs)
+if ! step_done lfs_chown; then
+  chown --from lfs -R root:root "$LFS"/{usr,var,etc,tools}
+  [[ -e "$LFS/lib64" ]] && chown --from lfs -R root:root "$LFS/lib64"
+  mark_step lfs_chown
+fi
+
+# =============================================================================
+# PHASE 1b — Virtual filesystems
+# =============================================================================
+if ! step_done vfs_mount; then
+  header "Mounting virtual filesystems"
+  mkdir -pv "$LFS"/{dev,proc,sys,run}
+  mount -v --bind /dev       "$LFS/dev"
+  mount -vt devpts devpts    "$LFS/dev/pts" -o gid=5,mode=0620
+  mount -vt proc  proc       "$LFS/proc"
+  mount -vt sysfs sysfs      "$LFS/sys"
+  mount -vt tmpfs tmpfs      "$LFS/run"
+  if [[ -h "$LFS/dev/shm" ]]; then install -v -d -m 1777 "$LFS$(realpath /dev/shm)"
+  else mountpoint -q "$LFS/dev/shm" || mount -vt tmpfs -o nosuid,nodev tmpfs "$LFS/dev/shm"; fi
+  mark_step vfs_mount
+elif ! mountpoint -q "$LFS/proc"; then
+  # Host was rebooted — mounts are gone but step is marked done; remount
+  header "Remounting virtual filesystems after host reboot"
+  mount -v --bind /dev       "$LFS/dev"
+  mount -vt devpts devpts    "$LFS/dev/pts" -o gid=5,mode=0620
+  mount -vt proc  proc       "$LFS/proc"
+  mount -vt sysfs sysfs      "$LFS/sys"
+  mount -vt tmpfs tmpfs      "$LFS/run"
+  if [[ -h "$LFS/dev/shm" ]]; then install -v -d -m 1777 "$LFS$(realpath /dev/shm)"
+  else mountpoint -q "$LFS/dev/shm" || mount -vt tmpfs -o nosuid,nodev tmpfs "$LFS/dev/shm"; fi
+fi
+
+# =============================================================================
+# PHASE 1c — Base system in chroot
+# =============================================================================
+mkdir -p "$LFS/tmp"
+install_verify_fns "$LFS/tmp/libre-verify.sh"
+man=$(find_sha256_manifest) || die "SHA-256 manifest not found"
+cp -f "$man" "$LFS/tmp/sources.sha256"
+cp -f "$man" "$LFS/sources/sources.sha256"
+chmod a+r "$LFS/tmp/libre-verify.sh" "$LFS/tmp/sources.sha256"
+cat > "$LFS/tmp/lfs-chroot.sh" << 'CHROOT'
+#!/bin/bash
+set -euo pipefail
+export HOME=/root TERM=${TERM:-dumb} PS1='(lfs chroot) \u:\w\$ '
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export MAKEFLAGS="${MAKEFLAGS:--j3}"
+export SRC=/sources            # exported: the per-package "bash -c" snippets use \$SRC
+# shellcheck disable=SC1091
+source /tmp/libre-verify.sh
+export LIBRE_SHA256_MANIFEST="${LIBRE_SHA256_MANIFEST:-/tmp/sources.sha256}"
+
+STATE=/tmp/lfs-chroot.state
+touch "$STATE"
+is_done() { grep -qx "$1" "$STATE"; }  # NB: "done" is a bash reserved word
+mark() { echo "$1" >> "$STATE"; }
+
+bpkg() {
+  local arc="$1"; shift
+  verify_source "$arc"
+  local d; d=$(mktemp -d "$SRC/build.XXXXXX")
+  tar -xf "$arc" -C "$d" --strip-components=1
+  pushd "$d" >/dev/null
+  # Fail fast: the per-package snippets are "bash -c '...'" with several
+  # commands; without -e a failed "make" fell through to later lines (e.g. the
+  # limits.h step after a broken GCC pass 1). Run them with -e and keep a log.
+  if [[ "${1:-}" == bash && "${2:-}" == -c ]]; then shift; set -- bash -e -o pipefail "$@"; fi
+  local log; log="$SRC/logs/$(basename "$arc").log"
+  mkdir -p "$SRC/logs"
+  local rc=0
+  "$@" > >(tee "$log") 2>&1 || rc=$?
+  popd >/dev/null
+  if (( rc != 0 )); then
+    echo "!!! $(basename "$arc") failed (exit $rc) — last 40 lines of $log:" >&2
+    echo "    (build dir kept: $d; first errors: grep -n 'error' $log | head)" >&2
+    tail -n 40 "$log" >&2
+    return "$rc"
+  fi
+  rm -rf "$d"
+}
+
+pkg() { local n="$1" a="$2"; shift 2; is_done "$n" && return 0; echo "==> $n"; bpkg "$a" "$@"; mark "$n"; }
+
+# ── Initial directory structure ───────────────────────────────────────────────
+if ! is_done chroot_init; then
+  mkdir -pv /{boot,home,mnt,opt,srv} /etc/{opt,sysconfig} /lib/firmware
+  mkdir -pv /media/{floppy,cdrom} /usr/{,local/}{include,src} /usr/lib/locale
+  mkdir -pv /usr/local/{bin,lib,sbin}
+  mkdir -pv /usr/{,local/}share/{color,dict,doc,info,locale,man,misc,terminfo,zoneinfo}
+  mkdir -pv /usr/{,local/}share/man/man{1..8}
+  mkdir -pv /var/{cache,local,log,mail,opt,spool} /var/lib/{color,misc,locate}
+  ln -sfv /run /var/run; ln -sfv /run/lock /var/lock
+  install -dv -m 0750 /root; install -dv -m 1777 /tmp /var/tmp
+  ln -sv /proc/self/mounts /etc/mtab
+
+  cat > /etc/hosts << 'EOF'
+127.0.0.1 localhost
+127.0.1.1 lfs
+::1       localhost ip6-localhost ip6-loopback
+EOF
+
+  cat > /etc/passwd << 'EOF'
+root:x:0:0:root:/root:/bin/bash
+bin:x:1:1:bin:/dev/null:/usr/bin/false
+daemon:x:6:6:Daemon User:/dev/null:/usr/bin/false
+messagebus:x:18:18:D-Bus Message Daemon User:/run/dbus:/usr/bin/false
+uuidd:x:80:80:UUID Generation Daemon User:/dev/null:/usr/bin/false
+nobody:x:65534:65534:Unprivileged User:/dev/null:/usr/bin/false
+EOF
+
+  cat > /etc/group << 'EOF'
+root:x:0:
+bin:x:1:daemon
+sys:x:2:
+kmem:x:3:
+tape:x:4:
+tty:x:5:
+daemon:x:6:
+floppy:x:7:
+disk:x:8:
+lp:x:9:
+dialout:x:10:
+audio:x:11:
+video:x:12:
+utmp:x:13:
+cdrom:x:15:
+adm:x:16:
+messagebus:x:18:
+input:x:24:
+mail:x:34:
+kvm:x:61:
+uuidd:x:80:
+wheel:x:97:
+users:x:999:
+nogroup:x:65534:
+EOF
+
+  for f in /var/log/{btmp,lastlog,faillog,wtmp}; do touch "$f"; done
+  chgrp -v utmp /var/log/lastlog; chmod -v 664 /var/log/lastlog; chmod -v 600 /var/log/btmp
+  mark chroot_init
+fi
+
+# ── LFS ch7.7-7.13: additional temporary tools, built in the chroot ─────────
+pkg gettext_tmp "$SRC/gettext-0.26.tar.xz" bash -c "
+  ./configure --disable-shared
+  make \$MAKEFLAGS
+  cp -v gettext-tools/src/{msgfmt,msgmerge,xgettext} /usr/bin
+"
+pkg bison_tmp "$SRC/bison-3.8.2.tar.xz" bash -c "
+  ./configure --prefix=/usr --docdir=/usr/share/doc/bison-3.8.2
+  make \$MAKEFLAGS; make install
+"
+pkg perl_tmp "$SRC/perl-5.42.0.tar.xz" bash -c "
+  sh Configure -des -Dprefix=/usr -Dvendorprefix=/usr -Duseshrplib \
+    -Dprivlib=/usr/lib/perl5/5.42/core_perl \
+    -Darchlib=/usr/lib/perl5/5.42/core_perl \
+    -Dsitelib=/usr/lib/perl5/5.42/site_perl \
+    -Dsitearch=/usr/lib/perl5/5.42/site_perl \
+    -Dvendorlib=/usr/lib/perl5/5.42/vendor_perl \
+    -Dvendorarch=/usr/lib/perl5/5.42/vendor_perl
+  make \$MAKEFLAGS; make install
+"
+pkg python_tmp "$SRC/Python-3.13.7.tar.xz" bash -c "
+  ./configure --prefix=/usr --enable-shared --without-ensurepip --without-static-libpython
+  make \$MAKEFLAGS; make install
+"
+pkg texinfo_tmp "$SRC/texinfo-7.2.tar.xz" bash -c "
+  ./configure --prefix=/usr
+  make \$MAKEFLAGS; make install
+"
+pkg util_linux_tmp "$SRC/util-linux-2.41.1.tar.xz" bash -c "
+  mkdir -pv /var/lib/hwclock
+  ./configure --libdir=/usr/lib --runstatedir=/run \
+    --disable-chfn-chsh --disable-login --disable-nologin --disable-su \
+    --disable-setpriv --disable-runuser --disable-pylibmount \
+    --disable-static --disable-liblastlog2 --without-python \
+    ADJTIME_PATH=/var/lib/hwclock/adjtime \
+    --docdir=/usr/share/doc/util-linux-2.41.1
+  make \$MAKEFLAGS; make install
+"
+# LFS 7.13: clean up the temporary system
+if ! is_done ch7_cleanup; then
+  rm -rf /usr/share/{info,man,doc}/*
+  find /usr/{lib,libexec} -name '*.la' -delete
+  rm -rf /tools
+  mark ch7_cleanup
+fi
+
+# ── Final system packages ─────────────────────────────────────────────────────
+
+pkg man_pages "$SRC/man-pages-6.15.tar.xz" bash -c "
+  rm -v man3/crypt*.3 2>/dev/null || true
+  make -R GIT=false prefix=/usr install
+"
+
+pkg iana_etc "$SRC/iana-etc-20250807.tar.gz" bash -c "
+  cp services protocols /etc/
+" 2>/dev/null || true
+
+pkg glibc_final "$SRC/glibc-2.42.tar.xz" bash -c "
+  patch -Np1 -i \$SRC/glibc-2.42-fhs-1.patch
+  sed -e '/unistd.h/i #include <string.h>' \
+      -e '/libc_rwlock_init/c\\
+  __libc_rwlock_define_initialized (, reset_lock);\\
+  memcpy (&lock, &reset_lock, sizeof (lock));' \
+      -i stdlib/abort.c
+  mkdir build && cd build
+  echo rootsbindir=/usr/sbin > configparms
+  ../configure --prefix=/usr --disable-werror --enable-kernel=5.4 \
+    --enable-stack-protector=strong --disable-nscd libc_cv_slibdir=/usr/lib
+  make \$MAKEFLAGS
+  touch /etc/ld.so.conf
+  sed '/test-installation/s@\$(PERL)@echo not running@' -i ../Makefile
+  make install
+  sed '/RTLDLIST=/s@/usr@@g' -i /usr/bin/ldd
+  mkdir -pv /usr/lib/locale
+  localedef -i C -f UTF-8 C.UTF-8
+  localedef -i en_US -f UTF-8 en_US.UTF-8
+  localedef -i sv_SE -f UTF-8 sv_SE.UTF-8
+  cat > /etc/nsswitch.conf << 'EOF2'
+passwd: files
+group:  files
+shadow: files
+hosts:  files dns
+networks: files
+protocols: files
+services: files
+EOF2
+  echo 'Europe/Stockholm' > /etc/timezone
+  ln -sfv /usr/share/zoneinfo/Europe/Stockholm /etc/localtime
+  cat > /etc/ld.so.conf << 'EOF2'
+/usr/local/lib
+/opt/lib
+include /etc/ld.so.conf.d/*.conf
+EOF2
+  mkdir -pv /etc/ld.so.conf.d
+"
+
+# LFS 8.5.2.2: time zone data (the tarball has no top-level dir, so not bpkg).
+# Own step so builds that already finished glibc_final still get it.
+if ! is_done tzdata_f; then
+  echo "==> tzdata 2025b"
+  td=$(mktemp -d "$SRC/build.XXXXXX")
+  verify_source "$SRC/tzdata2025b.tar.gz"; tar -xf "$SRC/tzdata2025b.tar.gz" -C "$td"
+  ( cd "$td"
+    ZONEINFO=/usr/share/zoneinfo
+    mkdir -pv $ZONEINFO/{posix,right}
+    for tz in etcetera southamerica northamerica europe africa antarctica \
+              asia australasia backward; do
+      zic -L /dev/null   -d $ZONEINFO       ${tz}
+      zic -L /dev/null   -d $ZONEINFO/posix ${tz}
+      zic -L leapseconds -d $ZONEINFO/right ${tz}
+    done
+    cp -v zone.tab zone1970.tab iso3166.tab $ZONEINFO
+    zic -d $ZONEINFO -p America/New_York )
+  rm -rf "$td"
+  mark tzdata_f
+fi
+
+pkg zlib_f   "$SRC/zlib-1.3.1.tar.gz"     bash -c "./configure --prefix=/usr; make \$MAKEFLAGS; make install; rm -fv /usr/lib/libz.a"
+pkg bzip2_f  "$SRC/bzip2-1.0.8.tar.gz"    bash -c "
+  patch -Np1 -i \$SRC/bzip2-1.0.8-install_docs-1.patch
+  sed -i 's@\(ln -s -f \)\$(PREFIX)/bin/@\1@' Makefile
+  sed -i 's@(PREFIX)/man@(PREFIX)/share/man@g' Makefile
+  make -f Makefile-libbz2_so \$MAKEFLAGS; make clean; make \$MAKEFLAGS
+  make PREFIX=/usr install
+  cp -av libbz2.so.* /usr/lib; ln -sv libbz2.so.1.0.8 /usr/lib/libbz2.so
+  cp -v bzip2-shared /usr/bin/bzip2
+  for i in /usr/bin/{bzcat,bunzip2}; do ln -sfv bzip2 \$i; done
+  rm -fv /usr/lib/libbz2.a
+"
+pkg xz_f     "$SRC/xz-5.8.1.tar.xz"        bash -c "./configure --prefix=/usr --disable-static --docdir=/usr/share/doc/xz-5.8.1; make \$MAKEFLAGS; make install"
+pkg lz4_f    "$SRC/lz4-1.10.0.tar.gz"      bash -c "make BUILD_STATIC=no PREFIX=/usr \$MAKEFLAGS; make BUILD_STATIC=no PREFIX=/usr install"
+pkg zstd_f   "$SRC/zstd-1.5.7.tar.gz"      bash -c "make PREFIX=/usr \$MAKEFLAGS; make PREFIX=/usr install; rm -v /usr/lib/libzstd.a"
+pkg file_f   "$SRC/file-5.46.tar.gz"        bash -c "./configure --prefix=/usr; make \$MAKEFLAGS; make install"
+
+pkg readline_f "$SRC/readline-8.3.tar.gz" bash -c "
+  sed -i '/MV.*old/d' Makefile.in; sed -i '/{OLDSUFF}/c:' support/shlib-install
+  sed -i 's/-Wl,-rpath,[^ ]*//' support/shobj-conf
+  ./configure --prefix=/usr --disable-static --with-curses \
+    --docdir=/usr/share/doc/readline-8.3
+  make SHLIB_LIBS='-lncursesw' \$MAKEFLAGS
+  make SHLIB_LIBS='-lncursesw' install
+"
+
+pkg m4_f     "$SRC/m4-1.4.20.tar.xz"       bash -c "./configure --prefix=/usr; make \$MAKEFLAGS; make install"
+# GCC 15 defaults to C23 (true/false are keywords), which breaks bc's
+# token-pasting macros (falseUL/trueUL). LFS 12.4 builds it as C99.
+pkg bc_f     "$SRC/bc-7.0.3.tar.xz"        bash -c "CC=\"gcc -std=c99\" ./configure --prefix=/usr -G -O3 -r; make \$MAKEFLAGS; make install"
+pkg flex_f   "$SRC/flex-2.6.4.tar.gz"      bash -c "./configure --prefix=/usr --disable-static; make \$MAKEFLAGS; make install; ln -sv flex /usr/bin/lex"
+
+pkg tcl_f    "$SRC/tcl8.6.16-src.tar.gz"   bash -c "
+  SRCDIR=\$(pwd); cd unix
+  ./configure --prefix=/usr --mandir=/usr/share/man --disable-rpath
+  make \$MAKEFLAGS
+  sed -e \"s|\$SRCDIR/unix|/usr/lib|\" -e \"s|\$SRCDIR|/usr/include|\" -i tclConfig.sh
+  sed -e \"s|\$SRCDIR/unix/pkgs/tdbc1.1.10|/usr/lib/tdbc1.1.10|\" \
+      -e \"s|\$SRCDIR/pkgs/tdbc1.1.10/generic|/usr/include|\" \
+      -e \"s|\$SRCDIR/pkgs/tdbc1.1.10/library|/usr/lib/tcl8.6|\" \
+      -e \"s|\$SRCDIR/pkgs/tdbc1.1.10|/usr/include|\" -i pkgs/tdbc1.1.10/tdbcConfig.sh
+  sed -e \"s|\$SRCDIR/unix/pkgs/itcl4.3.2|/usr/lib/itcl4.3.2|\" \
+      -e \"s|\$SRCDIR/pkgs/itcl4.3.2/generic|/usr/include|\" \
+      -e \"s|\$SRCDIR/pkgs/itcl4.3.2|/usr/include|\" -i pkgs/itcl4.3.2/itclConfig.sh
+  make install; chmod 644 /usr/lib/libtclstub8.6.a; chmod -v u+w /usr/lib/libtcl8.6.so
+  make install-private-headers; ln -sfv tclsh8.6 /usr/bin/tclsh
+  mv /usr/share/man/man3/{Thread,Tcl_Thread}.3
+"
+
+pkg expect_f   "$SRC/expect5.45.4.tar.gz"  bash -c "
+  patch -Np1 -i \$SRC/expect-5.45.4-gcc15-1.patch
+  ./configure --prefix=/usr --with-tcl=/usr/lib --enable-shared \
+    --disable-rpath --mandir=/usr/share/man --with-tclinclude=/usr/include
+  make \$MAKEFLAGS && make install
+  ln -svf expect5.45.4/libexpect5.45.4.so /usr/lib
+"
+
+pkg dejagnu_f  "$SRC/dejagnu-1.6.3.tar.gz" bash -c "mkdir build && cd build; ../configure --prefix=/usr; make install"
+pkg pkgconf_f  "$SRC/pkgconf-2.5.1.tar.xz" bash -c "./configure --prefix=/usr --disable-static; make \$MAKEFLAGS; make install; ln -sv pkgconf /usr/bin/pkg-config"
+
+pkg binutils_f "$SRC/binutils-2.45.tar.xz" bash -c "
+  mkdir build && cd build
+  ../configure --prefix=/usr --sysconfdir=/etc --enable-ld=default \
+    --enable-plugins --enable-shared --disable-werror --enable-64-bit-bfd \
+    --enable-new-dtags --with-system-zlib --enable-default-hash-style=gnu
+  make tooldir=/usr \$MAKEFLAGS && make tooldir=/usr install
+  rm -fv /usr/lib/lib{bfd,ctf,ctf-nobfd,gprofng,opcodes,sframe}.a
+"
+
+pkg gmp_f  "$SRC/gmp-6.3.0.tar.xz"  bash -c "sed -i '/long long t1;/,+1s/()/(...)/' configure; ./configure --prefix=/usr --enable-cxx --disable-static; make \$MAKEFLAGS; make install"
+pkg mpfr_f "$SRC/mpfr-4.2.2.tar.xz" bash -c "./configure --prefix=/usr --disable-static --enable-thread-safe; make \$MAKEFLAGS; make install"
+pkg mpc_f  "$SRC/mpc-1.3.1.tar.gz"  bash -c "./configure --prefix=/usr --disable-static; make \$MAKEFLAGS; make install"
+pkg attr_f "$SRC/attr-2.5.2.tar.gz" bash -c "./configure --prefix=/usr --disable-static --sysconfdir=/etc; make \$MAKEFLAGS; make install"
+pkg acl_f  "$SRC/acl-2.3.2.tar.xz"  bash -c "./configure --prefix=/usr --disable-static; make \$MAKEFLAGS; make install"
+pkg libcap_f "$SRC/libcap-2.76.tar.xz" bash -c "sed -i '/install -m.*STA/d' libcap/Makefile; make prefix=/usr lib=lib \$MAKEFLAGS; make prefix=/usr lib=lib install"
+pkg libxcrypt_f "$SRC/libxcrypt-4.4.38.tar.xz" bash -c "
+  ./configure --prefix=/usr --enable-hashes=strong,glibc \
+    --enable-obsolete-api=no --disable-static --disable-failure-tokens
+  make \$MAKEFLAGS && make install
+"
+
+pkg shadow_f "$SRC/shadow-4.18.0.tar.xz" bash -c "
+  sed -i 's/groups\$(EXEEXT) //' src/Makefile.in
+  find man -name Makefile.in -exec sed -i 's/groups\\.1 / /'   {} \\;
+  find man -name Makefile.in -exec sed -i 's/getspnam\\.3 / /' {} \\;
+  find man -name Makefile.in -exec sed -i 's/passwd\\.5 / /'   {} \\;
+  sed -e 's:#ENCRYPT_METHOD DES:ENCRYPT_METHOD YESCRYPT:' \
+      -e 's:/var/spool/mail:/var/mail:'                   \
+      -e '/PATH=/{s@/sbin:@@;s@/bin:@@}'                 \
+      -i etc/login.defs
+  touch /usr/bin/passwd
+  ./configure --sysconfdir=/etc --disable-static \
+    --with-{b,yes}crypt --without-libbsd --with-group-name-max-length=32
+  make \$MAKEFLAGS && make exec_prefix=/usr install && make -C man install-man
+  pwconv && grpconv
+  mkdir -p /etc/default; useradd -D --gid 999
+"
+
+pkg gcc_f "$SRC/gcc-15.2.0.tar.xz" bash -c "
+  sed -e '/m64=/s/lib64/lib/' -i.orig gcc/config/i386/t-linux64
+  mkdir build && cd build
+  ../configure --prefix=/usr LD=ld --enable-languages=c,c++ \
+    --enable-default-pie --enable-default-ssp --enable-host-pie \
+    --disable-multilib --disable-bootstrap --disable-fixincludes --with-system-zlib
+  make \$MAKEFLAGS && make install
+  chown -v -R root:root /usr/lib/gcc/\$(gcc -dumpmachine)/15.2.0/include{,-fixed}
+  ln -svr /usr/bin/cpp /usr/lib; ln -sv gcc.1 /usr/share/man/man1/cc.1
+  ln -sfv ../../libexec/gcc/\$(gcc -dumpmachine)/15.2.0/liblto_plugin.so /usr/lib/bfd-plugins/
+  mkdir -pv /usr/share/gdb/auto-load/usr/lib
+  mv -v /usr/lib/*gdb.py /usr/share/gdb/auto-load/usr/lib
+"
+
+pkg ncurses_f "$SRC/ncurses-6.5-20250809.tgz" bash -c "
+  ./configure --prefix=/usr --mandir=/usr/share/man --with-shared \
+    --without-debug --without-normal --with-cxx-shared --enable-pc-files \
+    --with-pkg-config-libdir=/usr/lib/pkgconfig
+  make \$MAKEFLAGS
+  # LFS 8.30: stage the install so the running shell's libncursesw is not
+  # overwritten in place, and fix curses.h for non-XOPEN builds
+  make DESTDIR=\$PWD/dest install
+  install -vm755 dest/usr/lib/libncursesw.so.6.5 /usr/lib
+  rm -v dest/usr/lib/libncursesw.so.6.5
+  sed -e 's/^#if.*XOPEN.*$/#if 1/' -i dest/usr/include/curses.h
+  cp -av dest/* /
+  for lib in ncurses form panel menu; do
+    ln -sfv lib\${lib}w.so /usr/lib/lib\${lib}.so
+    ln -sfv \${lib}w.pc /usr/lib/pkgconfig/\${lib}.pc
+  done
+  ln -sfv libncursesw.so /usr/lib/libcurses.so
+"
+
+pkg sed_f       "$SRC/sed-4.9.tar.xz"           bash -c "./configure --prefix=/usr; make \$MAKEFLAGS; make install"
+pkg psmisc_f    "$SRC/psmisc-23.7.tar.xz"       bash -c "./configure --prefix=/usr; make \$MAKEFLAGS; make install"
+pkg gettext_f   "$SRC/gettext-0.26.tar.xz"    bash -c "./configure --prefix=/usr --disable-static; make \$MAKEFLAGS; make install; chmod -v 0755 /usr/lib/preloadable_libintl.so"
+pkg bison_f     "$SRC/bison-3.8.2.tar.xz"       bash -c "./configure --prefix=/usr --docdir=/usr/share/doc/bison-3.8.2; make \$MAKEFLAGS; make install"
+pkg grep_f      "$SRC/grep-3.12.tar.xz"         bash -c "./configure --prefix=/usr; make \$MAKEFLAGS; make install"
+pkg bash_f      "$SRC/bash-5.3.tar.gz"       bash -c "./configure --prefix=/usr --without-bash-malloc --with-installed-readline bash_cv_strtold_broken=no; make \$MAKEFLAGS; make install"
+pkg libtool_f   "$SRC/libtool-2.5.4.tar.xz"    bash -c "./configure --prefix=/usr; make \$MAKEFLAGS; make install; rm -fv /usr/lib/libltdl.a"
+pkg gdbm_f      "$SRC/gdbm-1.26.tar.gz"         bash -c "./configure --prefix=/usr --disable-static --enable-libgdbm-compat; make \$MAKEFLAGS; make install"
+pkg gperf_f     "$SRC/gperf-3.3.tar.gz"         bash -c "./configure --prefix=/usr; make \$MAKEFLAGS; make install"
+pkg expat_f     "$SRC/expat-2.7.1.tar.xz"       bash -c "./configure --prefix=/usr --disable-static; make \$MAKEFLAGS; make install"
+pkg inetutils_f "$SRC/inetutils-2.6.tar.xz"    bash -c "
+  sed -i 's/def HAVE_TERMCAP_TGETENT/ 1/' telnet/telnet.c
+  ./configure --prefix=/usr --bindir=/usr/bin --localstatedir=/var \
+    --disable-logger --disable-whois --disable-rcp --disable-rexec \
+    --disable-rlogin --disable-rsh --disable-servers
+  make \$MAKEFLAGS && make install
+  mv -v /usr/{,s}bin/ifconfig
+"
+pkg less_f      "$SRC/less-679.tar.gz"          bash -c "./configure --prefix=/usr --sysconfdir=/etc; make \$MAKEFLAGS; make install"
+pkg perl_f      "$SRC/perl-5.42.0.tar.xz"       bash -c "
+  export BUILD_ZLIB=False BUILD_BZIP2=0
+  sh Configure -des -Dprefix=/usr -Dvendorprefix=/usr \
+    -Dprivlib=/usr/lib/perl5/5.42/core_perl -Darchlib=/usr/lib/perl5/5.42/core_perl \
+    -Dsitelib=/usr/lib/perl5/5.42/site_perl -Dsitearch=/usr/lib/perl5/5.42/site_perl \
+    -Dvendorlib=/usr/lib/perl5/5.42/vendor_perl -Dvendorarch=/usr/lib/perl5/5.42/vendor_perl \
+    -Dman1dir=/usr/share/man/man1 -Dman3dir=/usr/share/man/man3 \
+    -Dpager='/usr/bin/less -isR' -Duseshrplib -Dusethreads
+  make \$MAKEFLAGS; make install
+"
+pkg xml_parser  "$SRC/XML-Parser-2.47.tar.gz"   bash -c "perl Makefile.PL; make \$MAKEFLAGS; make install"
+pkg intltool_f  "$SRC/intltool-0.51.0.tar.gz"  bash -c "sed -i 's:\\\${:\\\$\\{:' intltool-update.in; ./configure --prefix=/usr; make \$MAKEFLAGS; make install"
+pkg autoconf_f  "$SRC/autoconf-2.72.tar.xz"    bash -c "./configure --prefix=/usr; make \$MAKEFLAGS; make install"
+pkg automake_f  "$SRC/automake-1.18.1.tar.xz"    bash -c "./configure --prefix=/usr; make \$MAKEFLAGS; make install"
+pkg openssl_f   "$SRC/openssl-3.5.2.tar.gz"    bash -c "./config --prefix=/usr --openssldir=/etc/ssl --libdir=lib shared zlib-dynamic; make \$MAKEFLAGS; sed -i '/INSTALL_LIBS/s/libcrypto.a libssl.a//' Makefile; make MANSUFFIX=ssl install"
+
+pkg elfutils_f  "$SRC/elfutils-0.193.tar.bz2" bash -c "./configure --prefix=/usr --disable-debuginfod --enable-libdebuginfod=dummy; make \$MAKEFLAGS; make install; rm -fv /usr/lib/lib{asm,dw,elf}.a"
+pkg libffi_f    "$SRC/libffi-3.5.2.tar.gz"    bash -c "./configure --prefix=/usr --disable-static --with-gcc-arch=native; make \$MAKEFLAGS; make install"
+
+pkg python3_f "$SRC/Python-3.13.7.tar.xz" bash -c "
+  ./configure --prefix=/usr --enable-shared --with-system-expat --with-ensurepip=yes --enable-optimizations --without-static-libpython
+  make \$MAKEFLAGS && make install
+  cat > /etc/pip.conf << 'EOF2'
+[global]
+root-user-action = ignore
+disable-pip-version-check = true
+EOF2
+"
+
+pkg flit_core_f "$SRC/flit_core-3.12.0.tar.gz" bash -c "
+  pip3 wheel -w dist --no-cache-dir --no-build-isolation --no-deps \$PWD
+  pip3 install --no-cache-dir --no-build-isolation --no-index --find-links dist flit_core
+"
+
+# wheel 0.46 needs packaging>=24 at install time, so build packaging first.
+pkg packaging_f "$SRC/packaging-25.0.tar.gz" bash -c "
+  pip3 wheel -w dist --no-cache-dir --no-build-isolation --no-deps \$PWD
+  pip3 install --no-cache-dir --no-build-isolation --no-index --find-links dist packaging
+"
+
+pkg wheel_f "$SRC/wheel-0.46.1.tar.gz" bash -c "
+  pip3 wheel -w dist --no-cache-dir --no-build-isolation --no-deps \$PWD
+  pip3 install --no-cache-dir --no-build-isolation --no-index --find-links dist wheel
+"
+
+# markupsafe builds with setuptools, so build setuptools first.
+pkg setuptools_f "$SRC/setuptools-80.9.0.tar.gz" bash -c "
+  pip3 wheel -w dist --no-cache-dir --no-build-isolation --no-deps \$PWD
+  pip3 install --no-cache-dir --no-build-isolation --no-index --find-links dist setuptools
+"
+
+pkg markupsafe_f "$SRC/markupsafe-3.0.2.tar.gz" bash -c "
+  pip3 wheel -w dist --no-cache-dir --no-build-isolation --no-deps \$PWD
+  pip3 install --no-cache-dir --no-build-isolation --no-index --find-links dist MarkupSafe
+"
+
+pkg jinja2_f "$SRC/jinja2-3.1.6.tar.gz" bash -c "
+  pip3 wheel -w dist --no-cache-dir --no-build-isolation --no-deps \$PWD
+  pip3 install --no-cache-dir --no-build-isolation --no-index --find-links dist Jinja2
+"
+
+pkg ninja_f "$SRC/ninja-1.13.1.tar.gz" bash -c "
+  export NINJAJOBS=3
+  sed -i '/int Guess/a \\
+  int   j = 0;\\
+  char* jobs = getenv( \"NINJAJOBS\" );\\
+  if ( jobs != NULL ) j = atoi( jobs );\\
+  if ( j > 0 ) return j;\\
+' src/ninja.cc
+  python3 configure.py --bootstrap
+  install -vm755 ninja /usr/bin/
+"
+
+pkg meson_f "$SRC/meson-1.8.3.tar.gz" bash -c "
+  pip3 wheel -w dist --no-cache-dir --no-build-isolation --no-deps \$PWD
+  pip3 install --no-cache-dir --no-build-isolation --no-index --find-links dist meson
+"
+
+pkg kmod_f "$SRC/kmod-34.2.tar.xz" bash -c "
+  mkdir -p build; cd build
+  meson setup --prefix=/usr .. --buildtype=release -D manpages=false
+  ninja; ninja install
+  for t in depmod insmod modinfo modprobe rmmod; do ln -sfv ../bin/kmod /usr/sbin/\$t; done
+  ln -sfv kmod /usr/bin/lsmod
+"
+
+pkg coreutils_f "$SRC/coreutils-9.7.tar.xz" bash -c "
+  patch -Np1 -i \$SRC/coreutils-9.7-upstream_fix-1.patch
+  patch -Np1 -i \$SRC/coreutils-9.7-i18n-1.patch
+  autoreconf -fv; automake -af
+  FORCE_UNSAFE_CONFIGURE=1 ./configure --prefix=/usr --enable-no-install-program=kill,uptime
+  make \$MAKEFLAGS && make install
+  mv -v /usr/bin/chroot /usr/sbin
+  mv -v /usr/share/man/man1/chroot.1 /usr/share/man/man8/chroot.8
+  sed -i 's/\"1\"/\"8\"/' /usr/share/man/man8/chroot.8
+"
+
+pkg check_f    "$SRC/check-0.15.2.tar.gz"     bash -c "./configure --prefix=/usr --disable-static; make \$MAKEFLAGS; make install"
+pkg diffutils_f "$SRC/diffutils-3.12.tar.xz"  bash -c "./configure --prefix=/usr; make \$MAKEFLAGS; make install"
+pkg gawk_f     "$SRC/gawk-5.3.2.tar.xz"       bash -c "sed -i 's/extras//' Makefile.in; ./configure --prefix=/usr; make \$MAKEFLAGS; rm -f /usr/bin/gawk-5.3.2; make install"
+pkg findutils_f "$SRC/findutils-4.10.0.tar.xz" bash -c "./configure --prefix=/usr --localstatedir=/var/lib/locate; make \$MAKEFLAGS; make install"
+pkg groff_f    "$SRC/groff-1.23.0.tar.gz"     bash -c "PAGE=A4 ./configure --prefix=/usr; make \$MAKEFLAGS; make install"
+pkg gzip_f     "$SRC/gzip-1.14.tar.xz"        bash -c "./configure --prefix=/usr; make \$MAKEFLAGS; make install"
+
+pkg iproute2_f "$SRC/iproute2-6.16.0.tar.xz" bash -c "
+  sed -i /ARPD/d Makefile; rm -fv man/man8/arpd.8
+  make NETNS_RUN_DIR=/run/netns \$MAKEFLAGS
+  make SBINDIR=/usr/sbin install
+"
+
+pkg kbd_f "$SRC/kbd-2.8.0.tar.xz" bash -c "
+  patch -Np1 -i \$SRC/kbd-2.8.0-backspace-1.patch
+  sed -i '/RESIZECONS_PROGS=/s/yes/no/' configure
+  sed -i 's/resizecons.8 //' docs/man/man8/Makefile.in
+  ./configure --prefix=/usr --disable-vlock
+  make \$MAKEFLAGS && make install
+"
+
+pkg libpipeline_f "$SRC/libpipeline-1.5.8.tar.gz" bash -c "./configure --prefix=/usr; make \$MAKEFLAGS; make install"
+pkg make_f     "$SRC/make-4.4.1.tar.gz"       bash -c "./configure --prefix=/usr; make \$MAKEFLAGS; make install"
+pkg patch_f    "$SRC/patch-2.8.tar.xz"      bash -c "./configure --prefix=/usr; make \$MAKEFLAGS; make install"
+pkg tar_f      "$SRC/tar-1.35.tar.xz"         bash -c "FORCE_UNSAFE_CONFIGURE=1 ./configure --prefix=/usr; make \$MAKEFLAGS; make install"
+
+pkg texinfo_f "$SRC/texinfo-7.2.tar.xz" bash -c "
+  sed 's/! \$output_file eq/\$output_file ne/' -i tp/Texinfo/Convert/*.pm
+  ./configure --prefix=/usr
+  make \$MAKEFLAGS; make install
+  make TEXMF=/usr/share/texmf install-tex
+"
+
+pkg vim_f "$SRC/vim-9.1.1629.tar.gz" bash -c "
+  echo '#define SYS_VIMRC_FILE \"/etc/vimrc\"' >> src/feature.h
+  ./configure --prefix=/usr; make \$MAKEFLAGS; make install
+  ln -sv vim /usr/bin/vi
+  cat > /etc/vimrc << 'EOF2'
+set nocompatible
+set backspace=2
+set mouse=
+syntax on
+EOF2
+"
+
+pkg eudev_f "$SRC/eudev-3.2.14.tar.gz" bash -c "
+  ./configure --prefix=/usr --bindir=/usr/sbin --sysconfdir=/etc \
+    --enable-manpages --disable-static
+  make \$MAKEFLAGS && make install
+  udevadm hwdb --update
+"
+
+pkg man_db_f "$SRC/man-db-2.13.1.tar.xz" bash -c "
+  ./configure --prefix=/usr --docdir=/usr/share/doc/man-db-2.13.1 \
+    --sysconfdir=/etc --disable-setuid --enable-cache-owner=bin \
+    --with-browser=/usr/bin/lynx --with-vgrind=/usr/bin/vgrind \
+    --with-grap=/usr/bin/grap
+  make \$MAKEFLAGS && make install
+"
+
+pkg procps_f  "$SRC/procps-ng-4.0.5.tar.xz"  bash -c "./configure --prefix=/usr --disable-static --disable-kill --enable-watch8bit; make \$MAKEFLAGS; make install"
+pkg util_linux_f "$SRC/util-linux-2.41.1.tar.xz" bash -c "
+  ./configure --bindir=/usr/bin --libdir=/usr/lib --runstatedir=/run --sbindir=/usr/sbin \
+    --disable-chfn-chsh --disable-login --disable-nologin --disable-su \
+    --disable-setpriv --disable-runuser --disable-pylibmount --disable-liblastlog2 \
+    --disable-static --without-python --without-systemd --without-systemdsystemunitdir \
+    ADJTIME_PATH=/var/lib/hwclock/adjtime --docdir=/usr/share/doc/util-linux-2.41.1
+  make \$MAKEFLAGS; make install
+"
+pkg e2fsprogs_f "$SRC/e2fsprogs-1.47.3.tar.gz" bash -c "
+  mkdir build && cd build
+  ../configure --prefix=/usr --sysconfdir=/etc --enable-elf-shlibs \
+    --disable-libblkid --disable-libuuid --disable-uuidd --disable-fsck
+  make \$MAKEFLAGS && make install
+  rm -fv /usr/lib/{libcom_err,libe2p,libext2fs,libss}.a
+"
+
+pkg sysklogd_f "$SRC/sysklogd-2.7.2.tar.gz" bash -c "
+  ./configure --prefix=/usr --sysconfdir=/etc --runstatedir=/run --without-logger
+  make \$MAKEFLAGS && make install
+  cat > /etc/syslog.conf << 'EOF2'
+auth,authpriv.* -/var/log/auth.log
+*.*;auth,authpriv.none -/var/log/sys.log
+daemon.* -/var/log/daemon.log
+kern.* -/var/log/kern.log
+*.emerg *
+EOF2
+"
+
+# ── GNU Shepherd init (replaces SysVinit) ─────────────────────────────────────
+# Shepherd is written in Guile Scheme, so we bootstrap the whole GNU stack:
+# libatomic_ops → bdw-gc → libunistring → Guile → Shepherd. gmp and libffi are
+# already built above (needed by GCC and the general system).
+pkg libatomic_ops_f "$SRC/libatomic_ops-7.8.2.tar.gz" bash -c "
+  ./configure --prefix=/usr --enable-shared --disable-static
+  make \$MAKEFLAGS && make install
+"
+pkg bdwgc_f "$SRC/gc-8.2.8.tar.gz" bash -c "
+  ./configure --prefix=/usr --enable-cplusplus --disable-static \
+    --enable-large-config
+  make \$MAKEFLAGS && make install
+"
+pkg libunistring_f "$SRC/libunistring-1.3.tar.xz" bash -c "
+  ./configure --prefix=/usr --disable-static --docdir=/usr/share/doc/libunistring-1.3
+  make \$MAKEFLAGS && make install
+"
+pkg guile_f "$SRC/guile-3.0.10.tar.xz" bash -c "
+  CFLAGS=\"-O2 -std=gnu17\" ./configure --prefix=/usr --libdir=/usr/lib --disable-static \
+    --docdir=/usr/share/doc/guile-3.0.10
+  make \$MAKEFLAGS && make install
+  find /usr/lib /usr/libexec -name '*.la' -delete 2>/dev/null || true
+  test -f /usr/lib/pkgconfig/guile-3.0.pc
+"
+# shepherd's configure finds Guile only through guile-3.0.pc. If an earlier run
+# marked guile_f done but that file isn't there, rebuild Guile rather than
+# failing in shepherd's configure.
+if is_done guile_f && [ -z "$(find /usr/lib /usr/lib64 /usr/share -name guile-3.0.pc 2>/dev/null | head -n1)" ]; then
+  echo "==> guile-3.0.pc missing, rebuilding guile_f"
+  sed -i '/^guile_f$/d' "$STATE"
+  pkg guile_f "$SRC/guile-3.0.10.tar.xz" bash -c "
+    CFLAGS=\"-O2 -std=gnu17\" ./configure --prefix=/usr --libdir=/usr/lib --disable-static \
+      --docdir=/usr/share/doc/guile-3.0.10
+    make \$MAKEFLAGS && make install
+    find /usr/lib /usr/libexec -name '*.la' -delete 2>/dev/null || true
+    test -f /usr/lib/pkgconfig/guile-3.0.pc
+  "
+fi
+# shepherd 0.10's configure stops with "Fibers is missing" without Guile Fibers.
+pkg fibers_f "$SRC/fibers-1.3.1.tar.gz" bash -c "
+  CFLAGS=\"-O2 -std=gnu17\" ./configure --prefix=/usr --disable-Werror
+  make \$MAKEFLAGS && make install
+"
+pkg shepherd_f "$SRC/shepherd-0.10.5.tar.gz" bash -c "
+  pc=\$( (find /usr/lib /usr/lib64 /usr/share -name guile-3.0.pc 2>/dev/null || true) | head -n1)
+  [ -n \"\$pc\" ] || { echo 'guile-3.0.pc not found; guile_f did not install'; exit 1; }
+  export PKG_CONFIG_PATH=\$(dirname \"\$pc\"):/usr/lib/pkgconfig:/usr/share/pkgconfig
+  ./configure --prefix=/usr --localstatedir=/var
+  make \$MAKEFLAGS && make install
+"
+
+# ── System configuration ───────────────────────────────────────────────────────
+if ! is_done sysconfig; then
+  echo "==> System configuration"
+  ROOT_UUID=$(blkid -s UUID -o value $ROOT 2>/dev/null || echo "CHANGEME")
+  EFI_UUID=$(blkid  -s UUID -o value $EFI  2>/dev/null || echo "CHANGEME")
+  SWAP_UUID=$(blkid -s UUID -o value $SWAP 2>/dev/null || echo "CHANGEME")
+
+  cat > /etc/fstab << EOF2
+UUID=$ROOT_UUID  /         ext4  defaults,noatime 0 1
+UUID=$EFI_UUID   /boot/efi vfat  umask=0077       0 2
+UUID=$SWAP_UUID  none      swap  sw               0 0
+tmpfs            /tmp      tmpfs defaults          0 0
+EOF2
+
+  echo "guixless" > /etc/hostname
+
+  # ── GNU Shepherd as PID 1 ───────────────────────────────────────────────────
+  # /sbin/init mounts proc/sys/dev/run and mkdir /run/shepherd, then execs
+  # Shepherd (which must stay PID 1 — it is not daemonized).
+  cat > /sbin/init << 'EOF2'
+#!/bin/sh
+# /sbin/init — mount the filesystems GNU Shepherd needs, then exec it as PID 1.
+# Shepherd cannot do this itself: it stats /var/run/shepherd and Guile's GC
+# reads /proc/stat before any service runs. Do not daemonize shepherd: it
+# must stay PID 1.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+mkdir -p /proc /sys /dev /run /dev/pts /dev/shm
+
+mounted() { [ -r /proc/mounts ] && grep -q " $1 " /proc/mounts 2>/dev/null; }
+
+mounted /proc || mount -n -t proc proc /proc
+mounted /sys  || mount -n -t sysfs sysfs /sys
+mounted /dev  || mount -n -t devtmpfs devtmpfs /dev
+mounted /dev/pts || mount -n -t devpts devpts /dev/pts -o gid=5,mode=0620
+mounted /dev/shm || mount -n -t tmpfs tmpfs /dev/shm -o nosuid,nodev,mode=1777
+mounted /run  || mount -n -t tmpfs tmpfs /run -o mode=0755,nosuid,nodev
+
+# /var/run -> /run (LFS default). Replace a leftover directory so shepherd's
+# socket dir lands on the tmpfs, not the root filesystem.
+if [ ! -L /var/run ]; then
+  rm -rf /var/run
+  ln -sf /run /var/run
+fi
+if [ ! -L /var/lock ]; then
+  rm -rf /var/lock
+  ln -sf /run/lock /var/lock
+fi
+mkdir -p -m 0755 /run/lock /run/udev
+mkdir -p -m 0700 /run/shepherd
+
+mount -o remount,rw / 2>/dev/null || true
+mkdir -p /var/log
+
+exec /usr/bin/shepherd --config /etc/shepherd/init.scm --logfile /var/log/shepherd.log
+EOF2
+  chmod 755 /sbin/init
+
+  mkdir -pv /etc/shepherd
+  cat > /etc/shepherd/fsck-esp.sh << 'FSCKEOF'
+#!/bin/sh
+# Optional check of the EFI System Partition before mount -a.
+# dosfstools is not part of the libre target by default; no-op if missing.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+command -v fsck.vfat >/dev/null 2>&1 || exit 0
+# Already mounted (should not be, this early): skip rather than fsck a live fs.
+# /proc is mounted by /sbin/init; don't depend on mountpoint(1).
+if [ -r /proc/mounts ] && grep -q ' /boot/efi ' /proc/mounts; then
+  exit 0
+fi
+dev=$(awk '$2=="/boot/efi"{print $1; exit}' /etc/fstab)
+case $dev in
+  UUID=*)     dev=$(blkid -U "${dev#UUID=}") ;;
+  PARTUUID=*) dev=$(blkid -t "PARTUUID=${dev#PARTUUID=}" -o device) ;;
+  LABEL=*)    dev=$(blkid -L "${dev#LABEL=}") ;;
+esac
+[ -n "$dev" ] && [ -b "$dev" ] || exit 0
+fsck.vfat -a "$dev" || true
+FSCKEOF
+  chmod 755 /etc/shepherd/fsck-esp.sh
+  cat > /etc/shepherd/init.scm << 'EOF2'
+;; GNU Shepherd PID-1 configuration — GNU/Linux-libre From Scratch
+;; Pre-init (/sbin/init) already mounted proc, sys, dev, run and created
+;; /run/shepherd. Do not (action 'shepherd 'daemonize): that would fork and
+;; the original PID 1 would exit, panicking the kernel.
+;;
+;; API is Shepherd 0.10: (service '(name) #:requirement '(...) ...).
+;; Start services with (start-service <object>), not start-in-the-background
+;; via for-each (that passed a bare symbol and map raised
+;; "Wrong type argument: getty-tty1").
+(use-modules (shepherd service))
+
+;; udevd and syslogd are their own services so Shepherd supervises a
+;; single process each. sysinit is not one-shot: in Shepherd 0.10 a
+;; one-shot service is marked stopped after start, so every getty that
+;; requires sysinit would run it again (and spawn another udevd/syslogd).
+(define udevd
+  (service '(udevd)
+    #:documentation "eudev daemon"
+    #:requirement '()
+    #:respawn? #t
+    #:start (make-forkexec-constructor
+             (list "/usr/sbin/udevd"))
+    #:stop (make-kill-destructor)))
+
+(define sysinit
+  (service '(sysinit)
+    #:documentation "Mount remaining filesystems, swap, udev settle, and network."
+    #:requirement '(udevd)
+    #:start (lambda ()
+              ;; ESP may be dirty if the VM was cut off; fsck.vfat is optional
+              ;; (dosfstools is not built in the target by default).
+              (system "/etc/shepherd/fsck-esp.sh")
+              (system "/usr/bin/mount -a")
+              (system "/usr/sbin/swapon -a")
+              (system "/usr/bin/hostname -F /etc/hostname")
+              (system "/bin/sh -c '. /etc/sysconfig/console 2>/dev/null; map=${KEYMAP:-sv-latin1}; command -v loadkeys >/dev/null && loadkeys \"$map\" || true'")
+              (system "/usr/sbin/udevadm trigger --action=add")
+              (system "/usr/sbin/udevadm settle --timeout=30")
+              (system "/usr/sbin/ip link set lo up")
+              ;; No DHCP client is built. QEMU user-net (slirp) defaults:
+              ;; guest 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3.
+              (system "/bin/sh -c 'for d in /sys/class/net/*; do n=${d##*/}; [ \"$n\" = lo ] && continue; /usr/sbin/ip link set \"$n\" up || continue; /usr/sbin/ip addr add 10.0.2.15/24 dev \"$n\" 2>/dev/null || true; /usr/sbin/ip route add default via 10.0.2.2 dev \"$n\" 2>/dev/null || true; grep -q \"^nameserver\" /etc/resolv.conf 2>/dev/null || echo nameserver 10.0.2.3 > /etc/resolv.conf; break; done'")
+              #t)
+    #:stop (lambda _
+             #f)))
+
+(define syslogd
+  (service '(syslogd)
+    #:documentation "sysklogd"
+    #:requirement '(sysinit)
+    #:respawn? #t
+    #:start (make-forkexec-constructor
+             (list "/usr/sbin/syslogd" "-F"))
+    #:stop (make-kill-destructor)))
+
+(define (make-getty tty)
+  (service (list (string->symbol (string-append "getty-" tty)))
+    #:documentation (string-append "agetty on " tty)
+    #:requirement '(sysinit)
+    #:respawn? #t
+    #:start (make-forkexec-constructor
+             (list "/usr/sbin/agetty" "--noclear" tty "38400" "linux"))
+    #:stop (make-kill-destructor)))
+
+(define (make-serial-getty tty)
+  (service (list (string->symbol (string-append "getty-" tty)))
+    #:documentation (string-append "serial agetty on " tty)
+    #:requirement '(sysinit)
+    #:respawn? #t
+    #:start (make-forkexec-constructor
+             (list "/usr/sbin/agetty" "--keep-baud" "-L" tty "115200" "vt220"))
+    #:stop (make-kill-destructor)))
+
+(define getty-tty1  (make-getty "tty1"))
+(define getty-tty2  (make-getty "tty2"))
+(define getty-tty3  (make-getty "tty3"))
+(define getty-ttyS0 (make-serial-getty "ttyS0"))
+
+(register-services
+ (list udevd sysinit syslogd getty-tty1 getty-tty2 getty-tty3 getty-ttyS0))
+
+;; start-service takes a service object. start-in-the-background takes one
+;; list of symbols; (for-each start-in-the-background names) passed a bare
+;; symbol and start-in-parallel's map raised "Wrong type argument: getty-tty1".
+;; Start sysinit first (it starts udevd); then syslogd; each getty requires sysinit.
+(start-service sysinit)
+(start-service syslogd)
+(start-service getty-tty1)
+(start-service getty-tty2)
+(start-service getty-tty3)
+(start-service getty-ttyS0)
+EOF2
+  write_boot_init_stamp
+
+  cat > /etc/securetty << 'EOF2'
+tty1
+tty2
+tty3
+tty4
+tty5
+tty6
+ttyS0
+console
+EOF2
+  printf '%s\n' 'GNU/Linux-libre' '' 'login: gnu / libre  (root / legendary123)' '' > /etc/issue
+  install_os_release
+  install_swedish_keyboard
+
+  mkdir -pv /etc/profile.d
+  cat > /etc/profile << 'EOF2'
+for script in /etc/profile.d/*.sh; do
+  [ -r "$script" ] && . "$script"
+done
+unset script
+EOF2
+
+  cat > /etc/profile.d/locale.sh << 'EOF2'
+export LANG=en_US.UTF-8
+export LC_ALL=en_US.UTF-8
+EOF2
+
+  cat > /etc/inputrc << 'EOF2'
+set horizontal-scroll-mode Off
+set meta-flag On
+set input-meta On
+set convert-meta Off
+set output-meta On
+set bell-style none
+"\eOd": backward-word
+"\eOc": forward-word
+"\e[1~": beginning-of-line
+"\e[4~": end-of-line
+"\e[3~": delete-char
+"\e[2~": quoted-insert
+EOF2
+
+  cat > /etc/shells << 'EOF2'
+/bin/sh
+/bin/bash
+EOF2
+
+  echo 'root:legendary123' | chpasswd
+  mark sysconfig
+fi
+
+# ── Kernel ────────────────────────────────────────────────────────────────────
+if ! is_done kernel; then
+  echo "==> Linux-libre 6.16 (KVM/QEMU, x86_64, deblobbed)"
+  bpkg "$SRC/linux-libre-6.16-gnu.tar.xz" bash -c "
+    make defconfig
+    # Linux-libre ships with CONFIG_STANDALONE=y and no in-tree blobs; keep
+    # firmware loading off so nothing pulls a nonfree blob at build or runtime.
+    ./scripts/config -d CONFIG_FW_LOADER_USER_HELPER -e CONFIG_STANDALONE
+    ./scripts/config \
+      -e CONFIG_VIRTIO_PCI -e CONFIG_VIRTIO_BLK -e CONFIG_VIRTIO_NET \
+      -e CONFIG_VIRTIO_MMIO -e CONFIG_DRM_VIRTIO_GPU \
+      -e CONFIG_HW_RANDOM_VIRTIO -e CONFIG_VIRTIO_BALLOON \
+      -e CONFIG_VIRTIO_INPUT -e CONFIG_VIRTIO_CONSOLE \
+      -e CONFIG_9P_FS -e CONFIG_9P_FS_POSIX_ACL \
+      -e CONFIG_NET_9P -e CONFIG_NET_9P_VIRTIO \
+      -e CONFIG_USB_NET_CDC_ETHER -e CONFIG_USB_NET_RNDIS_HOST \
+      -e CONFIG_EXT4_FS -e CONFIG_VFAT_FS -e CONFIG_NLS_UTF8 \
+      -e CONFIG_TMPFS -e CONFIG_DRM -e CONFIG_DRM_KMS_HELPER \
+      -e CONFIG_FB -e CONFIG_FB_EFI \
+      -e CONFIG_SYSFB_SIMPLEFB -e CONFIG_DRM_SIMPLEDRM \
+      -e CONFIG_DRM_CLIENT_SELECTION -e CONFIG_DRM_FBDEV_EMULATION \
+      -e CONFIG_VT -e CONFIG_VT_CONSOLE -e CONFIG_VGA_CONSOLE \
+      -e CONFIG_FRAMEBUFFER_CONSOLE \
+      -e CONFIG_SERIAL_8250 -e CONFIG_SERIAL_8250_CONSOLE \
+      -e CONFIG_ACPI -e CONFIG_MAGIC_SYSRQ \
+      -e CONFIG_RANDOMIZE_BASE -e CONFIG_RANDOMIZE_MEMORY \
+      -e CONFIG_PAGE_TABLE_ISOLATION -e CONFIG_RETPOLINE \
+      -e CONFIG_STRICT_KERNEL_RWX -e CONFIG_STRICT_MODULE_RWX \
+      -e CONFIG_ZSWAP -e CONFIG_ZSWAP_DEFAULT_ON \
+      -d CONFIG_INTEL_MEI -d CONFIG_INTEL_MEI_ME
+    make olddefconfig
+    make -j2
+    make modules_install
+    cp -v arch/x86/boot/bzImage /boot/vmlinuz-6.16-libre
+    cp -v System.map /boot/System.map-6.16-libre
+    cp -v .config /boot/config-6.16-libre
+  "
+  mark kernel
+fi
+
+# ── GNU GRUB (UEFI) ───────────────────────────────────────────────────────────
+# The VM boots with OVMF (UEFI), so GRUB is built for x86_64-efi (LFS 8.65).
+# GRUB 2.14 compiles with -std=gnu99 itself, so GCC 15's C23 default doesn't
+# affect it, and it generates grub-core/extra_deps.lst (the 2.12 tarball bug
+# LFS works around). Don't pass custom CFLAGS to a bootloader.
+pkg grub_f "$SRC/grub-2.14.tar.xz" bash -c "
+  unset CFLAGS CPPFLAGS CXXFLAGS LDFLAGS
+  ./configure --prefix=/usr --sysconfdir=/etc --target=x86_64 --with-platform=efi \
+    --disable-efiemu --disable-werror
+  make \$MAKEFLAGS
+  make install
+"
+# grub-install --removable puts GRUB at the fallback path EFI/BOOT/BOOTX64.EFI,
+# which OVMF boots without a boot entry, so --no-nvram is fine and efibootmgr
+# (and its popt/efivar deps) isn't needed. /boot is on the root partition.
+if ! is_done grub_install; then
+  echo "==> Installing GNU GRUB"
+  mountpoint -q /boot/efi || mount "$EFI" /boot/efi
+  ROOT_UUID=$(blkid -s UUID -o value "$ROOT" 2>/dev/null || true)
+  ROOT_PARTUUID=$(blkid -s PARTUUID -o value "$ROOT" 2>/dev/null || true)
+  [ -n "$ROOT_UUID" ] || { echo "!!! no filesystem UUID for root partition $ROOT"; exit 1; }
+  [ -n "$ROOT_PARTUUID" ] || { echo "!!! no PARTUUID for root partition $ROOT (GPT required)"; exit 1; }
+  grub-install --target=x86_64-efi --efi-directory=/boot/efi --boot-directory=/boot \
+    --removable --no-nvram
+  rm -f /boot/efi/EFI/BOOT/refind_linux.conf /boot/efi/EFI/BOOT/refind.conf
+  cat > /boot/grub/grub.cfg << EOF2
+# GNU GRUB configuration — GNU/Linux-libre From Scratch
+set default=0
+set timeout=5
+# Drop back to VGA text so VGA_CONSOLE can show kernel messages after
+# efi_gop. Serial is also on the cmdline (QEMU -serial mon:stdio).
+set gfxpayload=text
+
+insmod part_gpt
+insmod ext2
+insmod all_video
+insmod efi_gop
+# GRUB can look up a filesystem UUID; the kernel, with no initramfs, cannot.
+# It only understands root=PARTUUID= or a device node — not root=UUID=.
+search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
+
+menuentry "GNU/Linux-libre 6.16" {
+  linux /boot/vmlinuz-6.16-libre root=PARTUUID=${ROOT_PARTUUID} rootwait ro console=tty0 console=ttyS0,115200n8 earlyprintk=ttyS0,115200
+}
+EOF2
+  mark grub_install
+fi
+
+# ── BLFS prerequisites ────────────────────────────────────────────────────────
+pkg wget_f    "$SRC/wget-1.24.5.tar.gz"       bash -c "./configure --prefix=/usr --sysconfdir=/etc --with-ssl=openssl; make \$MAKEFLAGS; make install"
+pkg curl_f    "$SRC/curl-8.9.1.tar.xz"        bash -c "./configure --prefix=/usr --disable-static --with-openssl --enable-threaded-resolver; make \$MAKEFLAGS; make install"
+pkg git_f     "$SRC/git-2.46.0.tar.xz"        bash -c "export CFLAGS=\"-O2 -std=gnu17\"; ./configure --prefix=/usr --with-gitconfig=/etc/gitconfig --with-python=python3; make \$MAKEFLAGS all; make install"
+pkg zsh_f     "$SRC/zsh-5.9.tar.xz"           bash -c "sed -e 's/^main/int &/' -e 's/exit(/return(/' -i aczsh.m4 configure.ac; sed -e 's/test = /&(char**)/' -i configure.ac; autoconf; export CFLAGS=\"-O2 -std=gnu17\"; ./configure --prefix=/usr --sysconfdir=/etc/zsh --enable-multibyte --enable-cap --with-tcsetpgrp; make \$MAKEFLAGS; make install; echo '/usr/bin/zsh' >> /etc/shells"
+pkg cmake_f   "$SRC/cmake-3.30.2.tar.gz"      bash -c "sed -i '/#include <memory>/a #include <cstdint>' Utilities/cmcppdap/include/dap/network.h; ./configure --prefix=/usr --parallel=3 -- -DCMAKE_USE_OPENSSL=ON; make \$MAKEFLAGS; make install"
+pkg doas_f    "$SRC/opendoas-6.8.2.tar.gz"    bash -c "export CFLAGS=\"-O2 -std=gnu17\"; ./configure --prefix=/usr --sysconfdir=/etc --with-timestamp; make \$MAKEFLAGS; make install"
+
+# Permit the wheel group to use doas. persist needs --with-timestamp (set
+# above); drop it if this binary rejects the keyword. setenv keeps the
+# caller's X cookie so `doas` works inside an X session.
+rule="permit persist setenv { XAUTHORITY DISPLAY } :wheel"
+if [[ -x /usr/bin/doas ]]; then
+  chown root:root /usr/bin/doas
+  chmod 4755 /usr/bin/doas
+  probe=$(mktemp)
+  chown root:root "$probe" 2>/dev/null || true
+  chmod 0400 "$probe"
+  printf '%s\n' "$rule" > "$probe"
+  if ! /usr/bin/doas -C "$probe" >/dev/null 2>&1; then
+    printf '%s\n' "permit setenv { XAUTHORITY DISPLAY } :wheel" > "$probe"
+    if /usr/bin/doas -C "$probe" >/dev/null 2>&1; then
+      rule="permit setenv { XAUTHORITY DISPLAY } :wheel"
+    fi
+  fi
+  rm -f "$probe"
+fi
+printf '%s\n' "$rule" > /etc/doas.conf
+chown root:root /etc/doas.conf
+chmod 0400 /etc/doas.conf
+
+
+echo "==> LFS chroot build complete."
+CHROOT
+
+chmod +x "$LFS/tmp/lfs-chroot.sh"
+
+# Also re-enter the chroot if an earlier run finished it before GRUB was added.
+if ! step_done chroot_build || ! grep -qx grub_install "$LFS/tmp/lfs-chroot.state" 2>/dev/null; then
+  header "Phase 3 — base system in chroot"
+  source /var/log/lfs-parts.env
+  chroot "$LFS" /usr/bin/env -i \
+    HOME=/root TERM="${TERM:-dumb}" PS1='(lfs) \u:\w\$ ' \
+    PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+    MAKEFLAGS="$MAKEFLAGS" \
+    ROOT="$ROOT" EFI="$EFI" SWAP="$SWAP" \
+    /bin/bash /tmp/lfs-chroot.sh
+  mark_step chroot_build
+fi
+
+# ── Mark base complete and unmount ────────────────────────────────────────────
+mkdir -p "$LFS/etc"
+grep -qx "lfs_complete" "$LFS/etc/libre-setup.state" 2>/dev/null || \
+  echo "lfs_complete" >> "$LFS/etc/libre-setup.state"
+
+header "Unmounting $LFS"
+umount -R "$LFS/dev" "$LFS/proc" "$LFS/sys" "$LFS/run" 2>/dev/null || true
+umount "$LFS/boot/efi" 2>/dev/null || true
+umount "$LFS"          2>/dev/null || true
+
+echo -e "\n${GREEN}── GNU/Linux-libre base system complete ──${NC}"
+echo "1. Boot from $LFS_DISK (GNU GRUB starts GNU/Linux-libre)"
+echo "2. Log in as root (password: legendary123)"
+echo "3. Clone legenddots and rerun this script to build the desktop:"
+echo "   git clone https://github.com/legendarymsr/legenddots ~/legenddots"
+echo "   bash ~/legenddots/libre/setup"
+echo ""
+echo "The system boots GNU Shepherd as PID 1 (init=/sbin/init → shepherd)."
+echo "Everything is 100% free software — no nonfree firmware, no blobs."
+exit 0
+
+fi  # end LFS_DONE==false
+
+# =============================================================================
+# PHASE 2 — BLFS DESKTOP (runs inside LFS)
+# =============================================================================
+
+STATE_FILE=/etc/libre-setup.state
+touch "$STATE_FILE"
+step_done() { grep -qx "$1" "$STATE_FILE"; }
+mark_step()  { echo "$1" >> "$STATE_FILE"; }
+
+SOURCES=/sources
+mkdir -p "$SOURCES"
+
+export CC="gcc"
+export CXX="g++"
+export CFLAGS="-march=x86-64 -O2 -pipe"
+export CXXFLAGS="-march=x86-64 -O2 -pipe"
+export MAKEFLAGS="-j2"
+# meson installs to /usr/lib64 on x86_64 by default (libevdev, libxcvt, pixman,
+# libxkbcommon...): make pkg-config and the dynamic linker look there too.
+export PKG_CONFIG_PATH="/usr/lib/pkgconfig:/usr/lib64/pkgconfig:/usr/share/pkgconfig"
+mkdir -p /etc/ld.so.conf.d
+[[ -f /etc/ld.so.conf.d/lib64.conf ]] || echo /usr/lib64 > /etc/ld.so.conf.d/lib64.conf
+ldconfig 2>/dev/null || true
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin"
+
+NPROC=2
+
+fetch() {
+  local url="$1"
+  local out="$SOURCES/$(basename "$url")"
+  if [[ ! -s "$out" ]]; then
+    # Status and wget errors go to stderr: stdout is only the returned path,
+    # so $(fetch) never feeds "Download failed: …" into tar (which treats a
+    # colon as host:file and prints "Cannot connect to").
+    info "Fetching $(basename "$url")..."
+    local try=1 max=5
+    while true; do
+      # No -q: a failed resolve must show the URL, not a one-line "resolve failed".
+      # ftp.gnu.org is often slow/unreachable: fall back to the GNU mirror network.
+      if wget --show-progress --timeout=30 --tries=3 -c -O "$out.part" "$url" \
+         || { [[ $url == https://ftp.gnu.org/gnu/* ]] && rm -f "$out.part" \
+              && wget --show-progress --timeout=30 --tries=3 -c -O "$out.part" "https://ftpmirror.gnu.org/gnu/${url#https://ftp.gnu.org/gnu/}"; }; then
+        break
+      fi
+      rm -f "$out.part"
+      if (( try >= max )); then
+        die "Download failed: $url"
+      fi
+      warn "fetch of $(basename "$url") failed (try $try/$max) — waiting for network…"
+      sleep 5
+      ((try++)) || true
+    done
+    mv -f "$out.part" "$out"
+  fi
+  verify_source "$out"
+  echo "$out"
+}
+
+# Fetch a tarball and also check an explicit SHA-256 pin (FLTK and Dillo).
+# Every fetch() already verifies the file against libre/sources.sha256.
+fetch_sha() {
+  local url="$1" sha="$2" a
+  a=$(fetch "$url")
+  echo "${sha}  $a" | sha256sum -c --quiet - || die "SHA-256 mismatch for $(basename "$a")"
+  echo "$a"
+}
+
+bpkg() {
+  local allow_unpinned=0
+  if [[ "${1:-}" == --allow-unpinned ]]; then allow_unpinned=1; shift; fi
+  local archive="$1"; shift
+  if (( allow_unpinned )); then
+    if find_sha256_manifest >/dev/null && awk -v b="$(basename "$archive")" 'NF>=2 && $1 !~ /^#/ && $2==b {found=1; exit 0} END{exit !found}' "$(find_sha256_manifest)"; then
+      verify_source "$archive"
+    else
+      warn "no manifest pin for $(basename "$archive") — extracting a generated or local archive"
+    fi
+  else
+    verify_source "$archive"
+  fi
+  local bdir; bdir=$(mktemp -d "$SOURCES/build.XXXXXX")
+  tar -xf "$archive" -C "$bdir" --strip-components=1
+  pushd "$bdir" >/dev/null
+  # Fail fast like the LFS phases: without -e a failed make inside a
+  # "bash -c 'a; b; c'" snippet fell through and the step got marked done.
+  if [[ "${1:-}" == bash && "${2:-}" == -c ]]; then shift; set -- bash -e -o pipefail "$@"; fi
+  local rc=0
+  "$@" || rc=$?
+  popd >/dev/null
+  if (( rc != 0 )); then warn "build failed (exit $rc), build dir kept: $bdir"; return $rc; fi
+  rm -rf "$bdir"
+  # refresh ld.so.cache: meson/nettle install to /usr/lib64, which only the
+  # cache covers, and later builds run binaries linked against them (Emacs)
+  ldconfig 2>/dev/null || true
+  return 0
+}
+
+# =============================================================================
+#   Phase 2 package versions (X11 + GNU desktop)
+# =============================================================================
+EXPAT_VER="2.7.1"
+FREETYPE_VER="2.13.3"
+FONTCONFIG_VER="2.15.0"
+HARFBUZZ_VER="10.1.0"
+PIXMAN_VER="0.43.4"
+LIBPNG_VER="1.6.44"
+LIBJPEG_VER="3.0.4"
+GIFLIB_VER="5.2.2"
+LIBTIFF_VER="4.7.0"
+UTIL_MACROS_VER="1.20.1"
+XORGPROTO_VER="2024.1"
+LIBXAU_VER="1.0.11"
+LIBXDMCP_VER="1.1.5"
+XCBPROTO_VER="1.17.0"
+LIBXCB_VER="1.17.0"
+XCB_UTIL_VER="0.4.1"
+XCB_UTIL_IMAGE_VER="0.4.1"
+XWALLPAPER_VER="0.7.5"
+XTRANS_VER="1.5.2"
+LIBEPOXY_VER="1.5.10"
+LIBXKBCOMMON_VER="1.7.0"
+XKEYBOARD_CONFIG_VER="2.43"
+LIBINPUT_VER="1.26.1"
+LIBEVDEV_VER="1.13.3"
+MTDEV_VER="1.1.7"
+LIBDRM_VER="2.4.125"     # BLFS 12.4
+MAKO_VER="1.3.10"        # BLFS 12.4
+XKBCOMP_VER="1.4.7"      # BLFS 12.4
+XAUTH_VER="1.1.4"        # BLFS 12.4
+XRDB_VER="1.2.2"         # BLFS 12.4
+LLVM_VER="18.1.8"
+MESA_VER="24.3.4"
+XORG_SERVER_VER="21.1.14"
+XINIT_VER="1.4.3"
+XTERM_VER="397"
+RATPOISON_VER="1.4.9"
+EMACS_VER="30.1"
+ALSA_LIB_VER="1.2.12"
+ALSA_UTILS_VER="1.2.12"
+XBITMAPS_VER="1.1.3"
+FONT_UTIL_VER="1.4.1"
+ENCODINGS_VER="1.1.0"
+DEJAVU_VER="2.37"
+FREEFONT_VER="20120503"
+XDM_VER="1.1.16"
+GNUTLS_VER="3.8.5"
+NCURSES_VER="6.5"
+FASTFETCH_VER="2.67.1"   # SLFS 13.1
+FLTK_VER="1.3.11"        # last 1.3.x; Dillo 3.3 needs 1.3 (1.4 is experimental)
+FLTK_SHA256="92805abc84505e3e7e27aec775ab0754ecb4182fe2d8ff2a9d568ccdcb2811ac"
+DILLO_VER="3.3.0"        # 2026-04-26; graphical browser that fits in 4 GB
+DILLO_SHA256="db1863261d5efbd27b090e430c88064082b891cea1edf7a14e234cca51754f60"
+
+# Xorg mirror + a build helper: fetch a package from x.org/pub/individual/<sect>
+# and build it with the standard autotools incantation shared by nearly all
+# Xorg modules (this is the BLFS "for package" pattern).
+XORG_PREFIX=/usr
+XORG_CONFIG="--prefix=$XORG_PREFIX --sysconfdir=/etc --localstatedir=/var --disable-static"
+
+xfetch() { fetch "https://www.x.org/pub/individual/$1/$2"; }
+
+xbuild() {  # xbuild <section> <tarball> [extra configure args...]
+  local sect="$1" tarball="$2"; shift 2
+  local a
+  # || return: callers often use "xbuild … || warn", which disables set -e
+  # in the function, so a failed $(xfetch) must not fall through to tar.
+  a=$(xfetch "$sect" "$tarball") || return 1
+  bpkg "$a" bash -c "./configure $XORG_CONFIG $*; make -j${NPROC}; make install"
+}
+
+# Retry optional packages that were marked done even though they never
+# installed. xdm used to be checkpointed after a failed fetch, so a resume
+# skipped it forever.
+for s in xdm fastfetch; do
+  if step_done "$s" && ! command -v "$s" >/dev/null 2>&1; then
+    sed -i "/^${s}\$/d" "$STATE_FILE"
+    warn "$s was marked done but isn't installed — will retry"
+  fi
+done
+
+# Xorg loads input modules from pkg-config's moduledir (often
+# /usr/lib64/xorg/modules: meson on this x86_64 tree uses lib64).
+# xf86-input-libinput was configured without --libdir, so
+# libinput_drv.so may have landed in /usr/lib while 40-libinput.conf
+# still matches keyboards and mice — X then logs
+# "Failed to load module libinput (module does not exist)".
+xorg_moduledir() {
+  local m
+  m=$(pkg-config --variable=moduledir xorg-server 2>/dev/null || true)
+  if [[ -n "$m" ]]; then
+    printf '%s\n' "$m"
+    return 0
+  fi
+  for m in /usr/lib64/xorg/modules /usr/lib/xorg/modules; do
+    if [[ -d "$m" ]]; then
+      printf '%s\n' "$m"
+      return 0
+    fi
+  done
+  printf '%s\n' /usr/lib/xorg/modules
+}
+
+place_libinput_drv() {
+  local dest src
+  dest="$(xorg_moduledir)/input"
+  mkdir -p "$dest"
+  [[ -f "$dest/libinput_drv.so" ]] && return 0
+  src=$(find /usr/lib64 /usr/lib -name libinput_drv.so 2>/dev/null | head -n1 || true)
+  if [[ -n "$src" && "$src" != "$dest/libinput_drv.so" ]]; then
+    ln -sf "$src" "$dest/libinput_drv.so"
+    return 0
+  fi
+  return 1
+}
+
+unmark_step() { sed -i "/^${1}\$/d" "$STATE_FILE"; }
+
+# Drop checkpoints if the libraries or the X driver module are missing, so
+# a resume rebuilds them (same idea as the xdm/fastfetch retry above).
+if command -v pkg-config >/dev/null 2>&1; then
+  pkg-config --exists mtdev    2>/dev/null || unmark_step mtdev
+  pkg-config --exists libevdev 2>/dev/null || unmark_step libevdev
+  pkg-config --exists libinput 2>/dev/null || unmark_step libinput
+fi
+if ! place_libinput_drv; then
+  if step_done xf86_input_libinput; then
+    unmark_step xf86_input_libinput
+    warn "xf86-input-libinput was marked done but libinput_drv.so is not in $(xorg_moduledir)/input — will retry"
+  fi
+fi
+
+# On Guix the 'networking' service is up before DHCP has a lease. Phase 1
+# already waits; a resume skips phase 1, so the first phase-2 fetches (xdm,
+# fastfetch, …) can fail instantly. Wait here too. If the chroot's resolv.conf
+# has no non-loopback nameserver, add QEMU user-net DNS (10.0.2.3).
+if ! wget -q --spider --timeout=5 https://www.linuxfromscratch.org/ >/dev/null 2>&1 \
+   && ! wget -q --spider --timeout=5 https://www.x.org/ >/dev/null 2>&1; then
+  if ! awk '/^nameserver/ && $2 !~ /^127\./ { found=1 } END { exit !found }' /etc/resolv.conf 2>/dev/null; then
+    echo "nameserver 10.0.2.3" >> /etc/resolv.conf
+    warn "no non-loopback nameserver in /etc/resolv.conf — added 10.0.2.3 (QEMU user-net DNS)"
+  fi
+  header "Waiting for network"
+  for i in $(seq 1 24); do
+    wget -q --spider --timeout=10 https://www.linuxfromscratch.org/ >/dev/null 2>&1 && break
+    wget -q --spider --timeout=10 https://www.x.org/ >/dev/null 2>&1 && break
+    (( i == 1 )) && info "Waiting for DHCP/DNS…"
+    sleep 5
+  done
+fi
+
+# ── GRUB cmdline + serial getty (no kernel rebuild) ──────────────────────────
+# The first boot of the finished target uses this disk alone (/dev/vda; the
+# kernel cmdline uses PARTUUID so the vdb→vda change is fine) and OVMF+GRUB.
+# Rewrite grub.cfg every resume (cheap, no kernel rebuild).
+write_grub_cfg() {
+  # Without an initramfs the kernel cannot resolve root=UUID= (filesystem
+  # UUID). It only understands root=PARTUUID= or a device node. GRUB's
+  # search --fs-uuid still uses the filesystem UUID — that path already works.
+  local src fs_uuid partuuid
+  src=$(findmnt -no SOURCE / 2>/dev/null || true)
+  fs_uuid=$(findmnt -no UUID / 2>/dev/null || true)
+  [[ -n "$fs_uuid" ]] || fs_uuid=$(blkid -s UUID -o value "$src" 2>/dev/null || true)
+  partuuid=$(blkid -s PARTUUID -o value "$src" 2>/dev/null || true)
+  [[ -n "$partuuid" ]] || partuuid=$(lsblk -no PARTUUID "$src" 2>/dev/null | head -n1)
+  [[ -n "$fs_uuid" ]] || fs_uuid=$(sed -n 's/.*search --.*--fs-uuid --set=root \([^ ]*\).*/\1/p' /boot/grub/grub.cfg 2>/dev/null | head -n1)
+  [[ -n "$partuuid" ]] || partuuid=$(sed -n 's/.*root=PARTUUID=\([^ ]*\).*/\1/p' /boot/grub/grub.cfg 2>/dev/null | head -n1)
+  [[ -n "$partuuid" ]] || { warn "cannot determine root PARTUUID — leaving grub.cfg alone"; return 1; }
+  mkdir -p /boot/grub
+  cat > /boot/grub/grub.cfg << EOF
+# GNU GRUB configuration — GNU/Linux-libre From Scratch
+set default=0
+set timeout=5
+set gfxpayload=text
+
+insmod part_gpt
+insmod ext2
+insmod all_video
+insmod efi_gop
+search --no-floppy --fs-uuid --set=root ${fs_uuid}
+
+menuentry "GNU/Linux-libre 6.16" {
+  linux /boot/vmlinuz-6.16-libre root=PARTUUID=${partuuid} rootwait ro console=tty0 console=ttyS0,115200n8 earlyprintk=ttyS0,115200
+}
+EOF
+  ok "grub.cfg: root=PARTUUID=$partuuid rootwait (GRUB search fs UUID ${fs_uuid:-unknown})"
+}
+
+write_grub_cfg || true
+
+# fstab uses filesystem UUIDs, which userspace (mount, swapon) can resolve.
+# The kernel panic's root=UUID=d8c18a72-… was that kind of UUID, not a GPT
+# PARTUUID; confirm fstab actually matches the mounted filesystems.
+verify_fstab() {
+  local fstab=/etc/fstab root_u efi_u swap_u swap_dev changed=0
+  [[ -f "$fstab" ]] || return 0
+  root_u=$(findmnt -no UUID / 2>/dev/null || true)
+  efi_u=$(findmnt -no UUID /boot/efi 2>/dev/null || true)
+  swap_dev=$(awk 'NR>1 && $2=="partition"{print $1; exit}' /proc/swaps 2>/dev/null || true)
+  [[ -n "$swap_dev" ]] && swap_u=$(blkid -s UUID -o value "$swap_dev" 2>/dev/null || true)
+  [[ -z "$swap_u" ]] && swap_u=$(lsblk -nr -o UUID,FSTYPE 2>/dev/null | awk '$2=="swap"{print $1; exit}')
+  if [[ -n "$root_u" ]] && ! awk -v u="UUID=$root_u" '$1==u && $2=="/"{ok=1} END{exit !ok}' "$fstab"; then
+    if grep -qE '^UUID=[^[:space:]]+[[:space:]]+/[[:space:]]' "$fstab"; then
+      sed -i "s|^UUID=[^[:space:]]*[[:space:]]\+/[[:space:]]\+|UUID=$root_u  /         |" "$fstab"
+    else
+      printf 'UUID=%s  /         ext4  defaults,noatime 0 1\n' "$root_u" >> "$fstab"
+    fi
+    warn "fstab root UUID was wrong or missing — set to $root_u"
+    changed=1
+  fi
+  if [[ -n "$efi_u" ]] && ! awk -v u="UUID=$efi_u" '$1==u && $2=="/boot/efi"{ok=1} END{exit !ok}' "$fstab"; then
+    if grep -qE '^UUID=[^[:space:]]+[[:space:]]+/boot/efi[[:space:]]' "$fstab"; then
+      sed -i "s|^UUID=[^[:space:]]*[[:space:]]\+/boot/efi[[:space:]]\+|UUID=$efi_u   /boot/efi |" "$fstab"
+    else
+      printf 'UUID=%s   /boot/efi vfat  umask=0077       0 2\n' "$efi_u" >> "$fstab"
+    fi
+    warn "fstab /boot/efi UUID was wrong or missing — set to $efi_u"
+    changed=1
+  fi
+  if [[ -n "$swap_u" ]] && ! awk -v u="UUID=$swap_u" '$1==u && $3=="swap"{ok=1} END{exit !ok}' "$fstab"; then
+    if grep -qE '[[:space:]]swap[[:space:]]' "$fstab"; then
+      sed -i "s|^UUID=[^[:space:]]*[[:space:]]\+[^[:space:]]\+[[:space:]]\+swap[[:space:]]|UUID=$swap_u  none      swap  |" "$fstab"
+    else
+      printf 'UUID=%s  none      swap  sw               0 0\n' "$swap_u" >> "$fstab"
+    fi
+    warn "fstab swap UUID was wrong or missing — set to $swap_u"
+    changed=1
+  fi
+  if (( changed == 0 )); then
+    ok "fstab filesystem UUIDs match the mounted root${efi_u:+, ESP}${swap_u:+, swap}"
+  fi
+}
+verify_fstab || true
+
+# Always refresh /sbin/init and shepherd's config on resume (cheap; no
+# package or kernel rebuild). The target used to exec shepherd as PID 1
+# before /proc and /run were mounted, so it died on /var/run/shepherd.
+install_boot_init() {
+  cat > /sbin/init << 'INITEOF'
+#!/bin/sh
+# /sbin/init — mount the filesystems GNU Shepherd needs, then exec it as PID 1.
+# Shepherd cannot do this itself: it stats /var/run/shepherd and Guile's GC
+# reads /proc/stat before any service runs. Do not daemonize shepherd: it
+# must stay PID 1.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+mkdir -p /proc /sys /dev /run /dev/pts /dev/shm
+
+mounted() { [ -r /proc/mounts ] && grep -q " $1 " /proc/mounts 2>/dev/null; }
+
+mounted /proc || mount -n -t proc proc /proc
+mounted /sys  || mount -n -t sysfs sysfs /sys
+mounted /dev  || mount -n -t devtmpfs devtmpfs /dev
+mounted /dev/pts || mount -n -t devpts devpts /dev/pts -o gid=5,mode=0620
+mounted /dev/shm || mount -n -t tmpfs tmpfs /dev/shm -o nosuid,nodev,mode=1777
+mounted /run  || mount -n -t tmpfs tmpfs /run -o mode=0755,nosuid,nodev
+
+# /var/run -> /run (LFS default). Replace a leftover directory so shepherd's
+# socket dir lands on the tmpfs, not the root filesystem.
+if [ ! -L /var/run ]; then
+  rm -rf /var/run
+  ln -sf /run /var/run
+fi
+if [ ! -L /var/lock ]; then
+  rm -rf /var/lock
+  ln -sf /run/lock /var/lock
+fi
+mkdir -p -m 0755 /run/lock /run/udev
+mkdir -p -m 0700 /run/shepherd
+
+mount -o remount,rw / 2>/dev/null || true
+mkdir -p /var/log
+
+exec /usr/bin/shepherd --config /etc/shepherd/init.scm --logfile /var/log/shepherd.log
+INITEOF
+  chmod 755 /sbin/init
+  mkdir -p /etc/shepherd
+  cat > /etc/shepherd/fsck-esp.sh << 'FSCKEOF'
+#!/bin/sh
+# Optional check of the EFI System Partition before mount -a.
+# dosfstools is not part of the libre target by default; no-op if missing.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+command -v fsck.vfat >/dev/null 2>&1 || exit 0
+# Already mounted (should not be, this early): skip rather than fsck a live fs.
+# /proc is mounted by /sbin/init; don't depend on mountpoint(1).
+if [ -r /proc/mounts ] && grep -q ' /boot/efi ' /proc/mounts; then
+  exit 0
+fi
+dev=$(awk '$2=="/boot/efi"{print $1; exit}' /etc/fstab)
+case $dev in
+  UUID=*)     dev=$(blkid -U "${dev#UUID=}") ;;
+  PARTUUID=*) dev=$(blkid -t "PARTUUID=${dev#PARTUUID=}" -o device) ;;
+  LABEL=*)    dev=$(blkid -L "${dev#LABEL=}") ;;
+esac
+[ -n "$dev" ] && [ -b "$dev" ] || exit 0
+fsck.vfat -a "$dev" || true
+FSCKEOF
+  chmod 755 /etc/shepherd/fsck-esp.sh
+  cat > /etc/shepherd/init.scm << 'SHEPEOF'
+;; GNU Shepherd PID-1 configuration — GNU/Linux-libre From Scratch
+;; Pre-init (/sbin/init) already mounted proc, sys, dev, run and created
+;; /run/shepherd. Do not (action 'shepherd 'daemonize): that would fork and
+;; the original PID 1 would exit, panicking the kernel.
+;;
+;; API is Shepherd 0.10: (service '(name) #:requirement '(...) ...).
+;; Start services with (start-service <object>), not start-in-the-background
+;; via for-each (that passed a bare symbol and map raised
+;; "Wrong type argument: getty-tty1").
+(use-modules (shepherd service))
+
+;; udevd and syslogd are their own services so Shepherd supervises a
+;; single process each. sysinit is not one-shot: in Shepherd 0.10 a
+;; one-shot service is marked stopped after start, so every getty that
+;; requires sysinit would run it again (and spawn another udevd/syslogd).
+(define udevd
+  (service '(udevd)
+    #:documentation "eudev daemon"
+    #:requirement '()
+    #:respawn? #t
+    #:start (make-forkexec-constructor
+             (list "/usr/sbin/udevd"))
+    #:stop (make-kill-destructor)))
+
+(define sysinit
+  (service '(sysinit)
+    #:documentation "Mount remaining filesystems, swap, udev settle, and network."
+    #:requirement '(udevd)
+    #:start (lambda ()
+              ;; ESP may be dirty if the VM was cut off; fsck.vfat is optional
+              ;; (dosfstools is not built in the target by default).
+              (system "/etc/shepherd/fsck-esp.sh")
+              (system "/usr/bin/mount -a")
+              (system "/usr/sbin/swapon -a")
+              (system "/usr/bin/hostname -F /etc/hostname")
+              (system "/bin/sh -c '. /etc/sysconfig/console 2>/dev/null; map=${KEYMAP:-sv-latin1}; command -v loadkeys >/dev/null && loadkeys \"$map\" || true'")
+              (system "/usr/sbin/udevadm trigger --action=add")
+              (system "/usr/sbin/udevadm settle --timeout=30")
+              (system "/usr/sbin/ip link set lo up")
+              ;; No DHCP client is built. QEMU user-net (slirp) defaults:
+              ;; guest 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3.
+              (system "/bin/sh -c 'for d in /sys/class/net/*; do n=${d##*/}; [ \"$n\" = lo ] && continue; /usr/sbin/ip link set \"$n\" up || continue; /usr/sbin/ip addr add 10.0.2.15/24 dev \"$n\" 2>/dev/null || true; /usr/sbin/ip route add default via 10.0.2.2 dev \"$n\" 2>/dev/null || true; grep -q \"^nameserver\" /etc/resolv.conf 2>/dev/null || echo nameserver 10.0.2.3 > /etc/resolv.conf; break; done'")
+              #t)
+    #:stop (lambda _
+             #f)))
+
+(define syslogd
+  (service '(syslogd)
+    #:documentation "sysklogd"
+    #:requirement '(sysinit)
+    #:respawn? #t
+    #:start (make-forkexec-constructor
+             (list "/usr/sbin/syslogd" "-F"))
+    #:stop (make-kill-destructor)))
+
+(define (make-getty tty)
+  (service (list (string->symbol (string-append "getty-" tty)))
+    #:documentation (string-append "agetty on " tty)
+    #:requirement '(sysinit)
+    #:respawn? #t
+    #:start (make-forkexec-constructor
+             (list "/usr/sbin/agetty" "--noclear" tty "38400" "linux"))
+    #:stop (make-kill-destructor)))
+
+(define (make-serial-getty tty)
+  (service (list (string->symbol (string-append "getty-" tty)))
+    #:documentation (string-append "serial agetty on " tty)
+    #:requirement '(sysinit)
+    #:respawn? #t
+    #:start (make-forkexec-constructor
+             (list "/usr/sbin/agetty" "--keep-baud" "-L" tty "115200" "vt220"))
+    #:stop (make-kill-destructor)))
+
+(define getty-tty1  (make-getty "tty1"))
+(define getty-tty2  (make-getty "tty2"))
+(define getty-tty3  (make-getty "tty3"))
+(define getty-ttyS0 (make-serial-getty "ttyS0"))
+
+(register-services
+ (list udevd sysinit syslogd getty-tty1 getty-tty2 getty-tty3 getty-ttyS0))
+
+;; start-service takes a service object. start-in-the-background takes one
+;; list of symbols; (for-each start-in-the-background names) passed a bare
+;; symbol and start-in-parallel's map raised "Wrong type argument: getty-tty1".
+;; Start sysinit first (it starts udevd); then syslogd; each getty requires sysinit.
+(start-service sysinit)
+(start-service syslogd)
+(start-service getty-tty1)
+(start-service getty-tty2)
+(start-service getty-tty3)
+(start-service getty-ttyS0)
+SHEPEOF
+  if [[ ! -f /etc/securetty ]] || ! grep -qx ttyS0 /etc/securetty 2>/dev/null; then
+    cat > /etc/securetty << 'SECEOF'
+tty1
+tty2
+tty3
+tty4
+tty5
+tty6
+ttyS0
+console
+SECEOF
+  fi
+  [[ -e /etc/issue ]] || printf '%s\n' 'GNU/Linux-libre' '' 'login: gnu / libre  (root / legendary123)' '' > /etc/issue
+  [[ -f /home/gnu/.xinitrc ]] && chmod +x /home/gnu/.xinitrc
+  # If OVMF still starts the EFI Shell, it auto-runs startup.nsh on the ESP.
+  if ! mountpoint -q /boot/efi 2>/dev/null; then
+    mkdir -p /boot/efi
+    mount /boot/efi 2>/dev/null || true
+  fi
+  if [[ -d /boot/efi/EFI/BOOT ]] || mountpoint -q /boot/efi 2>/dev/null; then
+    cat > /boot/efi/startup.nsh << 'NSHEOF'
+EFI\BOOT\BOOTX64.EFI
+NSHEOF
+  fi
+  install_swedish_keyboard
+  install_doas
+  write_boot_init_stamp
+  ok "/sbin/init pre-mounts proc/sys/dev/run, then execs shepherd (no daemonize)"
+}
+install_boot_init
+
+# ── Kernel framebuffer console ───────────────────────────────────────────────
+# x86_64 defconfig already has VIRTIO_BLK/PCI, EXT4, DRM_VIRTIO_GPU, VGA_CONSOLE
+# and SERIAL_8250_CONSOLE built-in, so root=PARTUUID= works with no initramfs and
+# serial works once the cmdline has console=ttyS0. But CONFIG_FB is off, so
+# -e FB_EFI is dropped by olddefconfig (depends on FB=y), DRM_FBDEV_EMULATION
+# defaults to n, and FRAMEBUFFER_CONSOLE defaults to n. After GRUB hands off
+# from efi_gop, there is no fbcon and the graphical window stays blank.
+# Rebuild only the kernel, and only if /boot/config-6.16-libre lacks these.
+# CONFIG_VIRTIO_INPUT is already turned on in both build paths (needed for
+# QEMU's virtio-tablet-pci absolute pointer; no USB host required).
+kernel_console_ok() {
+  local c=/boot/config-6.16-libre s
+  [[ -f "$c" ]] || return 1
+  for s in CONFIG_VIRTIO_PCI=y CONFIG_VIRTIO_BLK=y CONFIG_EXT4_FS=y \
+           CONFIG_DRM_VIRTIO_GPU=y CONFIG_SERIAL_8250_CONSOLE=y \
+           CONFIG_VGA_CONSOLE=y CONFIG_FB=y CONFIG_FRAMEBUFFER_CONSOLE=y \
+           CONFIG_DRM_FBDEV_EMULATION=y CONFIG_VIRTIO_INPUT=y; do
+    grep -qx "$s" "$c" || return 1
+  done
+  return 0
+}
+
+if ! kernel_console_ok; then
+  header "Rebuilding Linux-libre 6.16 (framebuffer console)"
+  warn "This kernel has no framebuffer console, so the QEMU window stays"
+  warn "blank after GRUB. Rebuilding with CONFIG_FB, FRAMEBUFFER_CONSOLE"
+  warn "and DRM_FBDEV_EMULATION as built-in. About 1–2 hours on 2 cores;"
+  warn "only the kernel is rebuilt, then GRUB is updated."
+  a="$SOURCES/linux-libre-6.16-gnu.tar.xz"
+  [[ -s "$a" ]] || die "kernel source missing at $a — cannot rebuild"
+  # Drop a stale phase-1 'kernel' checkpoint if it is still around; phase 2
+  # does the rebuild itself (phase 1 will not run again once lfs_complete).
+  if [[ -f /tmp/lfs-chroot.state ]]; then
+    sed -i '/^kernel$/d' /tmp/lfs-chroot.state
+  fi
+  bpkg "$a" bash -c "
+    if [[ -f /boot/config-6.16-libre ]]; then
+      cp /boot/config-6.16-libre .config
+    else
+      make defconfig
+    fi
+    ./scripts/config \
+      -e CONFIG_VIRTIO_PCI -e CONFIG_VIRTIO_BLK -e CONFIG_VIRTIO_NET \
+      -e CONFIG_VIRTIO_MMIO -e CONFIG_DRM_VIRTIO_GPU \
+      -e CONFIG_HW_RANDOM_VIRTIO -e CONFIG_VIRTIO_BALLOON \
+      -e CONFIG_VIRTIO_INPUT -e CONFIG_VIRTIO_CONSOLE \
+      -e CONFIG_9P_FS -e CONFIG_9P_FS_POSIX_ACL \
+      -e CONFIG_NET_9P -e CONFIG_NET_9P_VIRTIO \
+      -e CONFIG_USB_NET_CDC_ETHER -e CONFIG_USB_NET_RNDIS_HOST \
+      -e CONFIG_EXT4_FS -e CONFIG_VFAT_FS -e CONFIG_NLS_UTF8 \
+      -e CONFIG_TMPFS -e CONFIG_DRM -e CONFIG_DRM_KMS_HELPER \
+      -e CONFIG_FB -e CONFIG_FB_EFI \
+      -e CONFIG_SYSFB_SIMPLEFB -e CONFIG_DRM_SIMPLEDRM \
+      -e CONFIG_DRM_CLIENT_SELECTION -e CONFIG_DRM_FBDEV_EMULATION \
+      -e CONFIG_VT -e CONFIG_VT_CONSOLE -e CONFIG_VGA_CONSOLE \
+      -e CONFIG_FRAMEBUFFER_CONSOLE \
+      -e CONFIG_SERIAL_8250 -e CONFIG_SERIAL_8250_CONSOLE \
+      -e CONFIG_ACPI -e CONFIG_MAGIC_SYSRQ \
+      -e CONFIG_RANDOMIZE_BASE -e CONFIG_RANDOMIZE_MEMORY \
+      -e CONFIG_PAGE_TABLE_ISOLATION -e CONFIG_RETPOLINE \
+      -e CONFIG_STRICT_KERNEL_RWX -e CONFIG_STRICT_MODULE_RWX \
+      -e CONFIG_ZSWAP -e CONFIG_ZSWAP_DEFAULT_ON \
+      -d CONFIG_INTEL_MEI -d CONFIG_INTEL_MEI_ME
+    make olddefconfig
+    make -j${NPROC}
+    make modules_install
+    cp -v arch/x86/boot/bzImage /boot/vmlinuz-6.16-libre
+    cp -v System.map /boot/System.map-6.16-libre
+    cp -v .config /boot/config-6.16-libre
+  " || die "kernel rebuild failed"
+  write_grub_cfg || true
+  kernel_console_ok || warn "kernel rebuilt but /boot/config-6.16-libre still lacks a required option — check the config"
+  ok "kernel rebuilt with framebuffer console"
+fi
+
+# =============================================================================
+# 0. CA certificates — must run before ANY phase-2 download.
+#    Phase 1 builds OpenSSL (OPENSSLDIR=/etc/ssl) and wget (+https) but no CA
+#    store, so every https fetch below would die with "cannot verify ...
+#    certificate" (wget exit 5). Install Mozilla's root bundle as extracted by
+#    curl.se, pinned by SHA-256 in this script: that pin, not the transport, is
+#    what we trust, so the one bootstrap download may skip TLS verification.
+#    /etc/ssl/cert.pem is OpenSSL's default CA file (used by wget, Python, …).
+#    To manage the store the full BLFS way later, build make-ca + p11-kit.
+# =============================================================================
+CA_BUNDLE_DATE="2026-09-25"
+CA_BUNDLE_SHA256="a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505"
+if ! step_done ca_certs; then
+  header "CA certificates (Mozilla bundle ${CA_BUNDLE_DATE}, sha256-pinned)"
+  mkdir -p /etc/ssl/certs
+  if [[ -s /etc/ssl/certs/ca-certificates.crt ]]; then
+    echo "${CA_BUNDLE_SHA256}  /etc/ssl/certs/ca-certificates.crt" | sha256sum -c --quiet - \
+      || { warn "existing CA bundle does not match the pin — replacing it"; rm -f /etc/ssl/certs/ca-certificates.crt; }
+  fi
+  if [[ ! -s /etc/ssl/certs/ca-certificates.crt ]]; then
+    ca="$SOURCES/cacert-${CA_BUNDLE_DATE}.pem"
+    if [[ ! -s "$ca" ]]; then
+      wget -q --show-progress --timeout=30 --tries=3 --no-check-certificate \
+        -O "$ca.part" "https://curl.se/ca/cacert-${CA_BUNDLE_DATE}.pem" \
+        || { rm -f "$ca.part"; die "CA bundle download failed (DNS/network in the chroot? see /etc/resolv.conf)"; }
+      mv -f "$ca.part" "$ca"
+    fi
+    echo "${CA_BUNDLE_SHA256}  $ca" | sha256sum -c --quiet - \
+      || { rm -f "$ca"; die "CA bundle checksum mismatch — refusing to trust it"; }
+    install -m644 "$ca" /etc/ssl/certs/ca-certificates.crt
+  fi
+  echo "${CA_BUNDLE_SHA256}  /etc/ssl/certs/ca-certificates.crt" | sha256sum -c --quiet - \
+    || die "installed CA bundle does not match the pin — refusing to trust it"
+  ln -sfn certs/ca-certificates.crt /etc/ssl/cert.pem
+  wget -q --timeout=30 --tries=2 --spider https://curl.se/ \
+    || die "https still fails after installing the CA bundle (check DNS: /etc/resolv.conf)"
+  ok "https works (wget verified curl.se against the new store)"
+  mark_step ca_certs
+fi
+# curl (and git's https, which goes through libcurl) was built in phase 1
+# before any CA store existed, so it has no CA bundle compiled in and ignores
+# OpenSSL's cert.pem. Rebuild it pointing at the bundle (same flags as phase
+# 1's curl_f + --with-ca-bundle). Phase 2 itself only uses wget: non-fatal.
+if ! step_done curl_ca; then
+  header "curl 8.9.1 rebuild with the CA bundle (for curl/git https)"
+  a="$SOURCES/curl-8.9.1.tar.xz"
+  { [[ -s "$a" ]] || a=$(fetch "https://curl.se/download/curl-8.9.1.tar.xz"); } \
+    && bpkg "$a" bash -c "./configure --prefix=/usr --disable-static --with-openssl --enable-threaded-resolver --with-ca-bundle=/etc/ssl/certs/ca-certificates.crt && make -j${NPROC} && make install" \
+    && mark_step curl_ca || warn "curl rebuild failed — curl/git https need --cacert /etc/ssl/certs/ca-certificates.crt; re-run to retry"
+fi
+
+# =============================================================================
+# 1. Shared graphics foundation (expat, image libs, freetype, fontconfig)
+# =============================================================================
+if ! step_done expat; then
+  header "expat ${EXPAT_VER}"
+  a=$(fetch "https://github.com/libexpat/libexpat/releases/download/R_${EXPAT_VER//./_}/expat-${EXPAT_VER}.tar.xz")
+  bpkg "$a" bash -c "./configure --prefix=/usr --disable-static; make -j${NPROC}; make install"
+  mark_step expat
+fi
+
+if ! step_done libpng; then
+  header "libpng ${LIBPNG_VER}"
+  a=$(fetch "https://downloads.sourceforge.net/libpng/libpng-${LIBPNG_VER}.tar.xz")
+  bpkg "$a" bash -c "./configure --prefix=/usr --disable-static; make -j${NPROC}; make install"
+  mark_step libpng
+fi
+
+if ! step_done libjpeg; then
+  header "libjpeg-turbo ${LIBJPEG_VER}"
+  a=$(fetch "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/${LIBJPEG_VER}/libjpeg-turbo-${LIBJPEG_VER}.tar.gz")
+  bpkg "$a" bash -c "cmake -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DENABLE_STATIC=FALSE -DCMAKE_INSTALL_DEFAULT_LIBDIR=lib -B build; cmake --build build -j${NPROC}; cmake --install build"
+  mark_step libjpeg
+fi
+
+if ! step_done giflib; then
+  header "giflib ${GIFLIB_VER}"
+  a=$(fetch "https://downloads.sourceforge.net/giflib/giflib-${GIFLIB_VER}.tar.gz")
+  bpkg "$a" bash -c "sed -i '/\$(MAKE) -C doc/d' Makefile; make -j${NPROC}; make PREFIX=/usr install; rm -fv /usr/lib/libgif.a"
+  mark_step giflib
+fi
+
+if ! step_done libtiff; then
+  header "libtiff ${LIBTIFF_VER}"
+  a=$(fetch "https://download.osgeo.org/libtiff/tiff-${LIBTIFF_VER}.tar.gz")
+  bpkg "$a" bash -c "mkdir b; cd b; cmake -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -G Ninja ..; ninja; ninja install"
+  mark_step libtiff
+fi
+
+if ! step_done freetype_nohb; then
+  header "FreeType ${FREETYPE_VER} (pass 1, no HarfBuzz)"
+  a=$(fetch "https://downloads.sourceforge.net/freetype/freetype-${FREETYPE_VER}.tar.xz")
+  bpkg "$a" bash -c "./configure --prefix=/usr --enable-freetype-config --disable-static --without-harfbuzz; make -j${NPROC}; make install"
+  mark_step freetype_nohb
+fi
+
+if ! step_done fontconfig; then
+  header "Fontconfig ${FONTCONFIG_VER}"
+  a=$(fetch "https://gitlab.freedesktop.org/fontconfig/fontconfig/-/archive/${FONTCONFIG_VER}/fontconfig-${FONTCONFIG_VER}.tar.bz2")
+  bpkg "$a" bash -c "./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var --disable-docs --docdir=/usr/share/doc/fontconfig || autoreconf -fi && ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var --disable-docs; make -j${NPROC}; make install"
+  mark_step fontconfig
+fi
+
+if ! step_done harfbuzz; then
+  header "HarfBuzz ${HARFBUZZ_VER}"
+  a=$(fetch "https://github.com/harfbuzz/harfbuzz/releases/download/${HARFBUZZ_VER}/harfbuzz-${HARFBUZZ_VER}.tar.xz")
+  bpkg "$a" bash -c "meson setup build --prefix=/usr --buildtype=release -Dgraphite2=disabled; ninja -C build; ninja -C build install"
+  mark_step harfbuzz
+fi
+
+if ! step_done freetype_hb; then
+  header "FreeType ${FREETYPE_VER} (pass 2, with HarfBuzz)"
+  a=$(fetch "https://downloads.sourceforge.net/freetype/freetype-${FREETYPE_VER}.tar.xz")
+  bpkg "$a" bash -c "./configure --prefix=/usr --enable-freetype-config --disable-static; make -j${NPROC}; make install"
+  mark_step freetype_hb
+fi
+
+# =============================================================================
+# 2. Xorg build environment + protocol/library headers
+# =============================================================================
+if ! step_done xorg_env; then
+  header "Xorg build environment"
+  cat > /etc/profile.d/xorg.sh << EOF
+export XORG_PREFIX=$XORG_PREFIX
+export XORG_CONFIG="$XORG_CONFIG"
+EOF
+  mark_step xorg_env
+fi
+
+if ! step_done xorg_util_macros; then
+  header "util-macros ${UTIL_MACROS_VER}"
+  xbuild util "util-macros-${UTIL_MACROS_VER}.tar.xz"
+  mark_step xorg_util_macros
+fi
+if ! step_done xorgproto; then
+  header "xorgproto ${XORGPROTO_VER}"
+  a=$(xfetch proto "xorgproto-${XORGPROTO_VER}.tar.xz")
+  bpkg "$a" bash -c "mkdir b; cd b; meson setup --prefix=$XORG_PREFIX ..; ninja; ninja install"
+  mark_step xorgproto
+fi
+if ! step_done libXau;   then header "libXau";   xbuild lib "libXau-${LIBXAU_VER}.tar.xz";   mark_step libXau;   fi
+if ! step_done libXdmcp; then header "libXdmcp"; xbuild lib "libXdmcp-${LIBXDMCP_VER}.tar.xz"; mark_step libXdmcp; fi
+if ! step_done xcbproto; then
+  header "xcb-proto ${XCBPROTO_VER}"
+  a=$(xfetch proto "xcb-proto-${XCBPROTO_VER}.tar.xz")
+  bpkg "$a" bash -c "./configure --prefix=/usr; make install"
+  mark_step xcbproto
+fi
+if ! step_done libxcb; then header "libxcb"; xbuild lib "libxcb-${LIBXCB_VER}.tar.xz" "--without-doxygen"; mark_step libxcb; fi
+if ! step_done xtrans; then header "xtrans"; xbuild lib "xtrans-${XTRANS_VER}.tar.xz"; mark_step xtrans; fi
+
+# =============================================================================
+# 3. Xorg libraries — the BLFS loop: same configure line for all of them
+# =============================================================================
+if ! step_done xorg_libs; then
+  header "Xorg libraries"
+  XLIBS=(
+    libX11-1.8.10 libXext-1.3.6 libFS-1.0.10 libICE-1.1.2 libSM-1.2.4
+    libXScrnSaver-1.2.4 libXt-1.3.1 libXmu-1.2.1 libXpm-3.5.17 libXaw-1.0.16
+    libXfixes-6.0.1 libXcomposite-0.4.6 libXrender-0.9.11 libXcursor-1.2.2
+    libXdamage-1.1.6 libXi-1.8.2 libXinerama-1.1.5 libXrandr-1.5.4
+    libXres-1.2.2 libXtst-1.2.5 libXv-1.0.13 libXxf86vm-1.1.6
+    libpciaccess-0.18.1 libxkbfile-1.1.3 libxshmfence-1.3.3
+    libfontenc-1.1.8 libXfont2-2.0.7 libxcvt-0.1.3
+  )
+  for p in "${XLIBS[@]}"; do
+    echo "==> $p"
+    a=$(xfetch lib "${p}.tar.xz")
+    # libpciaccess and libxcvt ship only meson.build (no configure)
+    if [[ $p == libpciaccess-* || $p == libxcvt-* ]]; then
+      bpkg "$a" bash -c "meson setup build --prefix=$XORG_PREFIX --buildtype=release; ninja -C build; ninja -C build install"
+    else
+      bpkg "$a" bash -c "./configure $XORG_CONFIG; make -j${NPROC}; make install"
+    fi
+  done
+  ldconfig
+  mark_step xorg_libs
+fi
+
+if ! step_done libXft; then
+  header "libXft (needs freetype+fontconfig)"
+  xbuild lib "libXft-2.3.8.tar.xz"
+  mark_step libXft
+fi
+
+if ! step_done pixman; then
+  header "pixman ${PIXMAN_VER}"
+  a=$(fetch "https://www.cairographics.org/releases/pixman-${PIXMAN_VER}.tar.gz")
+  bpkg "$a" bash -c "mkdir b; cd b; meson setup --prefix=/usr --buildtype=release ..; ninja; ninja install"
+  mark_step pixman
+fi
+
+# =============================================================================
+# 4. Keyboard: xkeyboard-config + libxkbcommon
+# =============================================================================
+if ! step_done xkeyboard_config; then
+  header "xkeyboard-config ${XKEYBOARD_CONFIG_VER}"
+  a=$(xfetch data/xkeyboard-config "xkeyboard-config-${XKEYBOARD_CONFIG_VER}.tar.xz")
+  bpkg "$a" bash -c "mkdir b; cd b; meson setup --prefix=$XORG_PREFIX ..; ninja; ninja install"
+  mark_step xkeyboard_config
+fi
+if ! step_done libxkbcommon; then
+  header "libxkbcommon ${LIBXKBCOMMON_VER}"
+  a=$(fetch "https://xkbcommon.org/download/libxkbcommon-${LIBXKBCOMMON_VER}.tar.xz")
+  bpkg "$a" bash -c "meson setup build --prefix=/usr --buildtype=release -Denable-docs=false -Denable-wayland=false -Denable-xkbregistry=false; ninja -C build; ninja -C build install"
+  mark_step libxkbcommon
+fi
+
+# =============================================================================
+# 5. Input stack: mtdev, libevdev, libinput
+# =============================================================================
+if ! step_done mtdev; then
+  header "mtdev ${MTDEV_VER}"
+  a=$(fetch "https://bitmath.org/code/mtdev/mtdev-${MTDEV_VER}.tar.bz2")
+  bpkg "$a" bash -c "./configure --prefix=/usr --disable-static; make -j${NPROC}; make install"
+  mark_step mtdev
+fi
+if ! step_done libevdev; then
+  header "libevdev ${LIBEVDEV_VER}"
+  a=$(fetch "https://www.freedesktop.org/software/libevdev/libevdev-${LIBEVDEV_VER}.tar.xz")
+  bpkg "$a" bash -c "meson setup build --prefix=/usr --buildtype=release -Ddocumentation=disabled; ninja -C build; ninja -C build install"
+  mark_step libevdev
+fi
+if ! step_done libinput; then
+  header "libinput ${LIBINPUT_VER}"
+  a=$(fetch "https://gitlab.freedesktop.org/libinput/libinput/-/archive/${LIBINPUT_VER}/libinput-${LIBINPUT_VER}.tar.bz2")
+  bpkg "$a" bash -c "meson setup build --prefix=/usr --buildtype=release -Ddebug-gui=false -Dtests=false -Ddocumentation=false -Dlibwacom=false; ninja -C build; ninja -C build install"
+  mark_step libinput
+fi
+
+# =============================================================================
+# 6. LLVM + Mesa — software/virtio GL for the X server and apps
+#    (virtio-gpu via virgl; llvmpipe software fallback. All free.)
+# =============================================================================
+# BLFS: libdrm (required by Mesa and the Xorg server's modesetting/glamor)
+if ! step_done libdrm; then
+  header "libdrm ${LIBDRM_VER}"
+  a=$(fetch "https://dri.freedesktop.org/libdrm/libdrm-${LIBDRM_VER}.tar.xz")
+  bpkg "$a" bash -c "mkdir b; cd b; meson setup --prefix=$XORG_PREFIX --buildtype=release -Dudev=true -Dvalgrind=disabled ..; ninja; ninja install"
+  mark_step libdrm
+fi
+# BLFS: Mako (Python module, required to build Mesa)
+if ! step_done mako; then
+  header "Mako ${MAKO_VER}"
+  a=$(fetch "https://files.pythonhosted.org/packages/source/m/mako/mako-${MAKO_VER}.tar.gz")
+  bpkg "$a" bash -c "pip3 wheel -w dist --no-cache-dir --no-build-isolation --no-deps \$PWD; pip3 install --no-index --find-links dist Mako"
+  mark_step mako
+fi
+# BLFS: PyYAML (Mesa's meson stops with "PyYAML required to build mesa")
+if ! step_done pyyaml; then
+  header "PyYAML 6.0.2"
+  a=$(fetch "https://files.pythonhosted.org/packages/source/P/PyYAML/pyyaml-6.0.2.tar.gz")
+  bpkg "$a" bash -c "pip3 wheel -w dist --no-cache-dir --no-build-isolation --no-deps \$PWD; pip3 install --no-index --find-links dist PyYAML"
+  mark_step pyyaml
+fi
+if ! step_done llvm; then
+  header "LLVM ${LLVM_VER} (this is the long one — hours)"
+  a=$(fetch "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VER}/llvm-${LLVM_VER}.src.tar.xz")
+  ac=$(fetch "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VER}/cmake-${LLVM_VER}.src.tar.xz")
+  al=$(fetch "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VER}/third-party-${LLVM_VER}.src.tar.xz")
+  rm -rf "$SOURCES"/llvm.??????   # half-built tree from a failed run
+  wd=$(mktemp -d "$SOURCES/llvm.XXXXXX")
+  verify_source "$a";  tar -xf "$a"  -C "$wd"
+  verify_source "$ac"; tar -xf "$ac" -C "$wd"
+  verify_source "$al"; tar -xf "$al" -C "$wd"
+  mv "$wd/cmake-${LLVM_VER}.src" "$wd/cmake"
+  mv "$wd/third-party-${LLVM_VER}.src" "$wd/third-party"
+  pushd "$wd/llvm-${LLVM_VER}.src" >/dev/null
+  # GCC 15's libstdc++ no longer pulls in <cstdint> transitively (SmallVector.h
+  # "'set_size' has not been declared"): add the includes, as Fedora's llvm18 does.
+  sed -i '/^#include <cstdlib>$/a #include <cstdint>' include/llvm/ADT/SmallVector.h
+  sed -i '/^#include <memory>$/a #include <cstdint>' \
+    lib/Target/AMDGPU/MCTargetDesc/AMDGPUMCTargetDesc.h lib/Target/X86/MCTargetDesc/X86MCTargetDesc.h
+  sed -i '/OS << "#undef GET_REGINFO_ENUM\\n\\n";/a \  OS << "#include <cstdint>\\n";' \
+    utils/TableGen/RegisterInfoEmitter.cpp
+  cmake -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release \
+    -DLLVM_TARGETS_TO_BUILD="X86;AMDGPU" -DLLVM_ENABLE_RTTI=ON \
+    -DLLVM_BUILD_LLVM_DYLIB=ON -DLLVM_LINK_LLVM_DYLIB=ON -DLLVM_ENABLE_TERMINFO=OFF \
+    -DLLVM_PARALLEL_LINK_JOBS=1
+  ninja -C build -j${NPROC}
+  ninja -C build install
+  popd >/dev/null
+  rm -rf "$wd"
+  mark_step llvm
+fi
+if ! step_done mesa; then
+  header "Mesa ${MESA_VER} (virgl + swrast, no proprietary drivers)"
+  a=$(fetch "https://archive.mesa3d.org/mesa-${MESA_VER}.tar.xz")
+  bpkg "$a" bash -c "
+    meson setup build --prefix=/usr --buildtype=release \
+      -Dgallium-drivers=virgl,swrast -Dvulkan-drivers= \
+      -Dplatforms=x11 -Dglx=dri -Dllvm=enabled -Dvalgrind=disabled \
+      -Dlibunwind=disabled
+    ninja -C build -j${NPROC}
+    ninja -C build install
+  "
+  mark_step mesa
+fi
+if ! step_done libepoxy; then
+  header "libepoxy ${LIBEPOXY_VER}"
+  a=$(fetch "https://download.gnome.org/sources/libepoxy/${LIBEPOXY_VER%.*}/libepoxy-${LIBEPOXY_VER}.tar.xz")
+  bpkg "$a" bash -c "meson setup build --prefix=/usr --buildtype=release; ninja -C build; ninja -C build install"
+  mark_step libepoxy
+fi
+
+# =============================================================================
+# 7. Xorg server (modesetting + fbdev built in) + xinit
+# =============================================================================
+# BLFS: font-util is a build dependency of xorg-server (font root path)
+if ! step_done xorg_fonts; then
+  header "Xorg font infrastructure"
+  a=$(xfetch font "font-util-${FONT_UTIL_VER}.tar.xz");  bpkg "$a" bash -c "./configure $XORG_CONFIG; make; make install"
+  # encodings' configure requires mkfontscale (BLFS Xorg Applications)
+  a=$(xfetch app "mkfontscale-1.2.3.tar.xz");            bpkg "$a" bash -c "./configure $XORG_CONFIG; make; make install"
+  a=$(xfetch font "encodings-${ENCODINGS_VER}.tar.xz");  bpkg "$a" bash -c "./configure $XORG_CONFIG; make install"
+  a=$(xfetch data "xbitmaps-${XBITMAPS_VER}.tar.xz");    bpkg "$a" bash -c "./configure $XORG_CONFIG; make install"
+  mark_step xorg_fonts
+fi
+if ! step_done xorg_server; then
+  header "xorg-server ${XORG_SERVER_VER}"
+  a=$(xfetch xserver "xorg-server-${XORG_SERVER_VER}.tar.xz")
+  bpkg "$a" bash -c "
+    meson setup build --prefix=$XORG_PREFIX --localstatedir=/var \
+      -Dglamor=true -Dxkb_output_dir=/var/lib/xkb \
+      -Dsuid_wrapper=true -Dxorg=true -Dsystemd_logind=false -Dudev=true -Dsecure-rpc=false
+    ninja -C build -j${NPROC}
+    ninja -C build install
+    mkdir -pv /etc/X11/xorg.conf.d
+  "
+  # No logind: with KMS, Xorg.wrap would drop root and Xorg then dies on
+  # /dev/tty0 and the input devices. Keep root for the startx session.
+  printf 'allowed_users = console\nneeds_root_rights = yes\n' > /etc/X11/Xwrapper.config
+  mark_step xorg_server
+fi
+if ! step_done xf86_input_libinput; then
+  header "xf86-input-libinput"
+  libdir="$(xorg_moduledir)"
+  libdir="${libdir%/xorg/modules}"
+  xbuild driver "xf86-input-libinput-1.5.0.tar.xz" "--libdir=$libdir"
+  place_libinput_drv || die "xf86-input-libinput did not install libinput_drv.so into $(xorg_moduledir)/input"
+  mark_step xf86_input_libinput
+fi
+if ! step_done xinit; then
+  header "xinit ${XINIT_VER}"
+  xbuild app "xinit-${XINIT_VER}.tar.xz" "--with-xinitdir=/etc/X11/app-defaults"
+  mark_step xinit
+fi
+# BLFS Xorg Applications, minimal subset: xkbcomp (the X server needs it to
+# compile the keymap at startup), xauth (startx), xrdb (.xinitrc)
+for xa in "xkbcomp-${XKBCOMP_VER}" "xauth-${XAUTH_VER}" "xrdb-${XRDB_VER}"; do
+  st="xapp_${xa%%-*}"
+  if ! step_done "$st"; then header "$xa"; xbuild app "$xa.tar.xz"; mark_step "$st"; fi
+done
+
+# =============================================================================
+# 8. Fonts (all free / libre)
+# =============================================================================
+if ! step_done free_fonts; then
+  header "DejaVu + GNU FreeFont"
+  mkdir -pv /usr/share/fonts/dejavu /usr/share/fonts/freefont
+  a=$(fetch "https://downloads.sourceforge.net/dejavu/dejavu-fonts-ttf-${DEJAVU_VER}.tar.bz2")
+  bpkg "$a" bash -c "cp -v ttf/*.ttf /usr/share/fonts/dejavu/"
+  a=$(fetch "https://ftp.gnu.org/gnu/freefont/freefont-otf-${FREEFONT_VER}.tar.gz")
+  bpkg "$a" bash -c "cp -v *.otf /usr/share/fonts/freefont/ 2>/dev/null || cp -rv . /usr/share/fonts/freefont/"
+  fc-cache -f
+  mark_step free_fonts
+fi
+
+# =============================================================================
+# 9. Terminal, WM, editor
+# =============================================================================
+if ! step_done xterm; then
+  header "xterm ${XTERM_VER}"
+  a=$(fetch "https://invisible-mirror.net/archives/xterm/xterm-${XTERM_VER}.tgz")
+  bpkg "$a" bash -c "
+    sed -i '/v0/{n;s/new:/new:kb=^?:/}' termcap
+    printf '\tkbs=\\\\177,\\n' >> terminfo
+    TERMINFO=/usr/share/terminfo ./configure $XORG_CONFIG --with-app-defaults=/etc/X11/app-defaults
+    make -j${NPROC}; make install; make install-ti
+  "
+  mark_step xterm
+fi
+if ! step_done ratpoison; then
+  header "ratpoison ${RATPOISON_VER} (GNU window manager)"
+  a=$(fetch "https://download.savannah.gnu.org/releases/ratpoison/ratpoison-${RATPOISON_VER}.tar.xz")
+  bpkg "$a" bash -c "CFLAGS=\"\$CFLAGS -std=gnu17\" ./configure --prefix=/usr --sysconfdir=/etc; make -j${NPROC}; make install"
+  mark_step ratpoison
+fi
+# xwallpaper (+ its xcb-util deps) so ratpoison can show an image wallpaper.
+# All non-fatal: if any fails, libre still works — you just get no wallpaper.
+if ! step_done xcb_util; then
+  header "xcb-util ${XCB_UTIL_VER}"
+  a=$(fetch "https://xorg.freedesktop.org/archive/individual/xcb/xcb-util-${XCB_UTIL_VER}.tar.xz") \
+    && bpkg "$a" bash -c "./configure --prefix=/usr; make -j${NPROC}; make install" \
+    && mark_step xcb_util || warn "xcb-util failed — wallpaper (xwallpaper) will be skipped"
+fi
+if ! step_done xcb_util_image; then
+  header "xcb-util-image ${XCB_UTIL_IMAGE_VER}"
+  a=$(fetch "https://xorg.freedesktop.org/archive/individual/xcb/xcb-util-image-${XCB_UTIL_IMAGE_VER}.tar.xz") \
+    && bpkg "$a" bash -c "./configure --prefix=/usr; make -j${NPROC}; make install" \
+    && mark_step xcb_util_image || warn "xcb-util-image failed — wallpaper will be skipped"
+fi
+if ! step_done xwallpaper; then
+  header "xwallpaper ${XWALLPAPER_VER} (root-window wallpaper setter)"
+  a=$(fetch "https://github.com/stoeckmann/xwallpaper/releases/download/v${XWALLPAPER_VER}/xwallpaper-${XWALLPAPER_VER}.tar.xz") \
+    && bpkg "$a" bash -c "./autogen.sh --prefix=/usr || ./configure --prefix=/usr; make -j${NPROC}; make install" \
+    && mark_step xwallpaper || warn "xwallpaper failed — ratpoison will start without a wallpaper"
+fi
+if ! step_done ncurses_gnutls_dep; then
+  header "GnuTLS ${GNUTLS_VER} (for Emacs network security)"
+  # GnuTLS needs Nettle (BLFS); without it GnuTLS fails and Emacs' configure
+  # then stops on the missing gnutls.
+  a=$(fetch "https://ftp.gnu.org/gnu/nettle/nettle-3.10.2.tar.gz")
+  bpkg "$a" bash -c "./configure --prefix=/usr --disable-static; make -j${NPROC}; make install" || warn "nettle failed — gnutls will fail too"
+  a=$(fetch "https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-${GNUTLS_VER}.tar.xz")
+  bpkg "$a" bash -c "./configure --prefix=/usr --disable-static --without-p11-kit --with-included-libtasn1 --with-included-unistring; make -j${NPROC}; make install" || warn "gnutls failed — Emacs will build without TLS"
+  mark_step ncurses_gnutls_dep
+fi
+# libxml2: EWW (the default browser) needs Emacs built with libxml2
+if ! step_done libxml2; then
+  header "libxml2 2.14.5 (for EWW)"
+  a=$(fetch "https://download.gnome.org/sources/libxml2/2.14/libxml2-2.14.5.tar.xz")
+  bpkg "$a" bash -c "./configure --prefix=/usr --sysconfdir=/etc --disable-static --without-python; make -j${NPROC}; make install"
+  mark_step libxml2
+fi
+if ! step_done emacs; then
+  header "GNU Emacs ${EMACS_VER}"
+  # EWW needs GnuTLS for https. Require it when it was built, so a broken
+  # GnuTLS detection fails here instead of giving an Emacs without TLS.
+  if pkg-config --exists gnutls; then
+    EMACS_TLS="--with-gnutls=yes"
+  else
+    EMACS_TLS="--with-gnutls=no"
+    warn "GnuTLS not found: Emacs builds without TLS, EWW can't open https:// pages"
+  fi
+  a=$(fetch "https://ftp.gnu.org/gnu/emacs/emacs-${EMACS_VER}.tar.xz")
+  bpkg "$a" bash -c "
+    ./configure --prefix=/usr --with-x-toolkit=lucid --with-gif=no \
+      --without-selinux --with-modules ${EMACS_TLS}
+    make -j${NPROC}
+    make install
+  "
+  mark_step emacs
+fi
+# EWW (Emacs's built-in browser) is the default browser: eww-open opens a URL
+# in it, or asks for one. Used by ratpoison (C-t b), $BROWSER and mimeapps.
+if ! step_done eww_browser; then
+  header "EWW as the default browser"
+  cat > /usr/bin/eww-open << 'EOF'
+#!/bin/sh
+# Open a URL in Emacs's EWW browser, or ask for one.
+if [ -n "$1" ]; then exec emacs -f eww-browse "$1"; fi
+exec emacs --eval "(call-interactively 'eww)"
+EOF
+  chmod 755 /usr/bin/eww-open
+  mkdir -p /usr/share/applications /etc/xdg
+  cat > /usr/share/applications/eww-open.desktop << 'EOF'
+[Desktop Entry]
+Type=Application
+Name=EWW
+GenericName=Web Browser
+Exec=eww-open %u
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+EOF
+  cat > /etc/xdg/mimeapps.list << 'EOF'
+[Default Applications]
+text/html=eww-open.desktop
+application/xhtml+xml=eww-open.desktop
+x-scheme-handler/http=eww-open.desktop
+x-scheme-handler/https=eww-open.desktop
+EOF
+  mark_step eww_browser
+fi
+
+# =============================================================================
+# 10. Audio (ALSA — fully free)
+# =============================================================================
+if ! step_done alsa_lib; then
+  header "alsa-lib ${ALSA_LIB_VER}"
+  a=$(fetch "https://www.alsa-project.org/files/pub/lib/alsa-lib-${ALSA_LIB_VER}.tar.bz2")
+  bpkg "$a" bash -c "./configure --prefix=/usr; make -j${NPROC}; make install"
+  mark_step alsa_lib
+fi
+if ! step_done alsa_utils; then
+  header "alsa-utils ${ALSA_UTILS_VER}"
+  a=$(fetch "https://www.alsa-project.org/files/pub/utils/alsa-utils-${ALSA_UTILS_VER}.tar.bz2")
+  bpkg "$a" bash -c "./configure --prefix=/usr --disable-alsaconf --disable-bat --disable-xmlto --with-udev-rules-dir=/usr/lib/udev/rules.d; make -j${NPROC}; make install"
+  mark_step alsa_utils
+fi
+
+# =============================================================================
+# 11. Dillo + FLTK — graphical browser that fits in 4 GB
+#     IceCat (section 12) needs 16 GB, so smaller VMs would otherwise only
+#     have EWW. Dillo is GPL, has no JavaScript, and uses the OpenSSL already
+#     built in phase 1 (it does not support GnuTLS). FLTK 1.3 is the supported
+#     toolkit; 1.4 needs --enable-experimental-fltk and is not used here.
+# =============================================================================
+if ! step_done fltk; then
+  header "FLTK ${FLTK_VER} (Dillo's GUI toolkit)"
+  a=$(fetch_sha "https://github.com/fltk/fltk/releases/download/release-${FLTK_VER}/fltk-${FLTK_VER}-source.tar.gz" "$FLTK_SHA256") \
+    && bpkg "$a" bash -c "
+      ./configure --prefix=/usr --enable-shared --enable-threads --enable-xft --enable-xdbe
+      make -j${NPROC}
+      make install
+    " \
+    && mark_step fltk || warn "FLTK ${FLTK_VER} failed — Dillo will be skipped; re-run to retry"
+fi
+if ! step_done dillo; then
+  if ! command -v fltk-config >/dev/null 2>&1 && ! command -v fltk-config1.3 >/dev/null 2>&1; then
+    warn "Dillo skipped: FLTK is not installed (no fltk-config). Delete the fltk line from $STATE_FILE and re-run."
+  else
+    header "Dillo ${DILLO_VER} (graphical browser, OpenSSL TLS)"
+    a=$(fetch_sha "https://dillo-browser.org/release/${DILLO_VER}/dillo-${DILLO_VER}.tar.gz" "$DILLO_SHA256") \
+      && bpkg "$a" bash -c "
+        # Default page text is black (color 0) and links are CSS blue/purple.
+        # Point them at Tokyo Night so a dark bg_color stays readable; sites
+        # that set their own colours are left alone (allow_white_bg=YES).
+        sed -i 's/style_attrs.color = Color::create (layout, 0);/style_attrs.color = Color::create (layout, 0xc0caf5);/' src/styleengine.cc
+        sed -i -e 's/:link {color: blue;/:link {color: #7aa2f7;/' \
+               -e 's/:visited {color: #800080;/:visited {color: #bb9af7;/' \
+               src/styleengine.cc
+        # --sysconfdir=/etc becomes /etc/dillo (configure.ac appends the package name).
+        ./configure --prefix=/usr --sysconfdir=/etc --enable-tls --disable-mbedtls
+        make -j${NPROC}
+        make install
+      " \
+      && { sed -i '/^dillo_config$/d' "$STATE_FILE"; mark_step dillo; } || warn "Dillo ${DILLO_VER} failed — re-run to retry"
+  fi
+fi
+# System-wide dillorc / keysrc / cookiesrc. Dillo reads ~/.dillo/ first, then
+# /etc/dillo. cookiesrc is only read from ~/.dillo/; the default (no file) is
+# already DEFAULT DENY, and user_setup copies this template into the gnu home.
+if ! step_done dillo_config; then
+  header "Dillo config (/etc/dillo, Tokyo Night, privacy defaults)"
+  mkdir -p /etc/dillo
+  cat > /etc/dillo/dillorc << 'EOF'
+# /etc/dillo/dillorc — Dillo (FLTK, no JS), Tokyo Night, privacy defaults.
+# User overrides go in ~/.dillo/dillorc (read first). Colours are 0xRRGGBB.
+# Fonts are local DejaVu only; Dillo does not load remote/web fonts.
+
+start_page="about:blank"
+home="https://lite.duckduckgo.com/lite/"
+new_tab_page="about:blank"
+search_url="ddg DuckDuckGo https://lite.duckduckgo.com/lite/?q=%s"
+search_url="wi Wikipedia https://www.wikipedia.org/w/index.php?search=%s&go=Go"
+
+# page defaults (unstyled pages). Sites that set their own colours keep them.
+bg_color=0x1a1b26
+allow_white_bg=YES
+white_bg_replacement=0x1a1b26
+contrast_visited_color=YES
+
+# fonts (DejaVu is installed by the free_fonts step)
+font_serif="DejaVu Serif"
+font_sans_serif="DejaVu Sans"
+font_monospace="DejaVu Sans Mono"
+font_cursive="DejaVu Sans"
+font_fantasy="DejaVu Sans"
+font_factor=1.0
+
+# UI chrome — Tokyo Night
+ui_main_bg_color=0x16161e
+ui_fg_color=0xc0caf5
+ui_text_bg_color=0x1a1b26
+ui_selection_color=0x33467c
+ui_button_highlight_color=0x414868
+ui_tab_active_bg_color=0x7aa2f7
+ui_tab_active_fg_color=0x1a1b26
+ui_tab_bg_color=0x24283b
+ui_tab_fg_color=0xa9b1d6
+panel_size=small
+small_icons=YES
+show_tooltip=YES
+fullwindow_start=NO
+
+# privacy / speed
+load_images=YES
+load_background_images=NO
+load_stylesheets=YES
+parse_embedded_css=YES
+http_referer=none
+http_user_agent="Mozilla/5.0 (X11; Linux x86_64)"
+# cookies are denied by default (see cookiesrc); this is just documentation
+EOF
+  cat > /etc/dillo/keysrc << 'EOF'
+# /etc/dillo/keysrc — vi-ish keys (from legenddots/dillo/keysrc).
+# Only modifier-less keys that don't clash with typing in a form.
+j = line-down
+k = line-up
+h = left
+l = right
+<ctrl>d = screen-down
+<ctrl>u = screen-up
+<shift>g = bottom
+g = top
+<shift>h = back
+<shift>l = forward
+r = reload
+o = location
+<ctrl>l = location
+/ = find
+t = new-tab
+<ctrl>t = new-tab
+x = close-tab
+<ctrl>w = close-tab
+<shift>j = left-tab
+<shift>k = right-tab
+s = websearch
+b = bookmarks
+<shift>b = add-bookmark
+<ctrl>q = close-all
+f = fullscreen
+EOF
+  cat > /etc/dillo/cookiesrc << 'EOF'
+# Dillo cookie policy (template). Dillo only reads ~/.dillo/cookiesrc;
+# without that file it already defaults to DEFAULT DENY.
+#   DENY           reject all cookies (most private)
+#   ACCEPT_SESSION keep cookies only until Dillo quits
+#   ACCEPT         persist cookies to disk
+# Add per-host exceptions ABOVE the DEFAULT line.
+
+DEFAULT  DENY
+EOF
+  mark_step dillo_config
+fi
+
+# =============================================================================
+# 12. GNU IceCat — the FSF's fully-free Firefox derivative
+#     HEAVY: Firefox-class build. Needs a Rust/Node/clang toolchain, at least
+#     16 GB RAM and a powerful multi-core CPU. Guarded so a smaller VM doesn't
+#     thrash to death.
+# =============================================================================
+if ! step_done icecat; then
+  # Rounded: a 16 GB machine reports ~15.5 GB in MemTotal.
+  MEM_GB=$(awk '/MemTotal/{printf "%d", $2/1024/1024 + 0.5}' /proc/meminfo)
+  if (( MEM_GB < 16 )); then
+    warn "IceCat skipped: only ${MEM_GB} GB RAM detected."
+    warn "  Building Firefox ESR plus IceCat is very heavy: use at least 16 GB RAM"
+    warn "  and a powerful multi-core CPU, then delete the 'icecat' line from"
+    warn "  $STATE_FILE and re-run. Marking as skipped so setup continues."
+    mark_step icecat
+  else
+    header "GNU IceCat (Firefox-class build — several hours)"
+    # GNU publishes no IceCat source tarballs any more (ftp.gnu.org/gnu/gnuzilla
+    # stops at 60.7.0). Generate one like upstream does: gnuzilla's makeicecat
+    # (pinned tag) applies the IceCat changes to the Firefox ESR source.
+    # A ready icecat-*.tar.bz2 in $SOURCES is used as-is instead.
+    ICECAT_TAG="v140.17.0-gnu1"
+    ICECAT_COMMIT="d7ffa7cbb29e7047b491ebbf5e50549548d480cb"
+    FF_ESR="140.17.0"
+    FF_SHA256="4d6ed3b18b2069c55bab12d8ba95da6013ac0b036d8a031df8b9f39a25d05c33"  # = makeicecat's SOURCEBALL_CHECKSUM
+    # Firefox 140's own build deps, which libre doesn't build (yet): check
+    # first so a missing toolchain doesn't cost a 600 MB download.
+    missing=()
+    for t in rustc cargo cbindgen node nasm clang zip unzip git; do command -v "$t" >/dev/null 2>&1 || missing+=("$t"); done
+    pkg-config --exists gtk+-3.0 2>/dev/null || missing+=("gtk+-3.0")
+    python3 -c 'import sqlite3' 2>/dev/null || missing+=("python3-sqlite3 (needs SQLite before Python)")
+    a=$(ls "$SOURCES"/icecat-*.tar.bz2 2>/dev/null | tail -n1 || true)
+    if (( ${#missing[@]} )); then
+      warn "IceCat skipped: missing build deps: ${missing[*]}"
+      warn "  Install them, delete the 'icecat' line from $STATE_FILE and re-run."
+      a=""
+    elif [[ -z "$a" ]]; then
+      ff=$(fetch "https://archive.mozilla.org/pub/firefox/releases/${FF_ESR}esr/source/firefox-${FF_ESR}esr.source.tar.xz") || ff=""
+      gz="$SOURCES/gnuzilla-${ICECAT_TAG}"
+      rm -rf "$gz"
+      if [[ -n "$ff" ]] && echo "${FF_SHA256}  $ff" | sha256sum -c --quiet - \
+         && git clone -q --depth=1 --branch "$ICECAT_TAG" https://https.git.savannah.gnu.org/git/gnuzilla.git "$gz" \
+         && [[ "$(git -C "$gz" rev-parse HEAD)" == "$ICECAT_COMMIT" ]]; then
+        # No gpg in libre: drop makeicecat's gpg env check and signature check
+        # (the tarball is sha256-pinned above, and makeicecat re-checks it).
+        # No python jsonschema either: its only use is validating the search
+        # config, so skip that validation when the module is missing.
+        mkdir -p "$gz/output" && ln -sf "$ff" "$gz/output/"
+        sed -e 's/^validate_env || exit 1$/:/' -e 's/^verify_sources$/:/' -i "$gz/makeicecat"
+        sed -e 's/^from jsonschema import validate$/try:\n    from jsonschema import validate\nexcept ImportError:\n    def validate(*a, **k): pass/' -i "$gz/tools/process-json-files.py"
+        if ( cd "$gz" && bash ./makeicecat ); then
+          a=$(ls "$gz"/output/icecat-*.tar.bz2 2>/dev/null | tail -n1 || true)
+          [[ -n "$a" ]] && mv -f "$a" "$SOURCES/" && a="$SOURCES/$(basename "$a")"
+        else
+          warn "makeicecat failed — IceCat skipped (re-run after fixing to retry)"
+        fi
+      else
+        warn "Firefox ESR source or gnuzilla checkout failed — IceCat skipped"
+      fi
+    fi
+    if [[ -n "$a" ]]; then
+      bpkg --allow-unpinned "$a" bash -c "
+        cat > .mozconfig << 'MOZ'
+ac_add_options --prefix=/usr
+ac_add_options --enable-application=browser
+ac_add_options --enable-optimize
+ac_add_options --disable-debug
+ac_add_options --enable-official-branding
+ac_add_options --with-system-zlib
+ac_add_options --enable-audio-backends=alsa
+ac_add_options --disable-crashreporter
+ac_add_options --disable-tests
+ac_add_options --disable-updater
+ac_add_options --disable-debug-symbols
+ac_add_options --without-wasm-sandboxed-libraries
+mk_add_options MOZ_MAKE_FLAGS=-j${NPROC}
+MOZ
+        export MACH_BUILD_PYTHON_NATIVE_PACKAGE_SOURCE=none MOZBUILD_STATE_PATH=\$PWD/mozbuild
+        ./mach build
+        DESTDIR= ./mach install
+      " || warn "IceCat build failed (usually toolchain or RAM) — see README"
+    fi
+    mark_step icecat
+  fi
+fi
+
+# =============================================================================
+# 13. Display manager (xdm) — free, from Xorg
+# =============================================================================
+if ! step_done xdm; then
+  header "xdm ${XDM_VER}"
+  xbuild app "xdm-${XDM_VER}.tar.xz" "--with-xdmconfigdir=/etc/X11/xdm" \
+    && mark_step xdm || warn "xdm build failed — you can startx from a getty instead; re-run to retry"
+fi
+
+# =============================================================================
+# 14. User + dotfiles (ratpoison, .xinitrc)
+# =============================================================================
+if ! step_done user_setup; then
+  header "Creating user 'gnu' and desktop config"
+  grep -q '^gnu:' /etc/passwd || {
+    groupadd -f gnu
+    useradd -m -g gnu -G audio,video,users,wheel -s /bin/bash gnu
+    echo 'gnu:libre' | chpasswd
+  }
+
+  # Session: startx runs ratpoison. EWW / Dillo / IceCat + xterm launched from ratpoison.
+  cat > /home/gnu/.xinitrc << 'EOF'
+#!/bin/sh
+# Free desktop session: ratpoison window manager.
+# ratpoison is not EWMH-compliant, and /proc/*/loginuid is unset on this
+# system (no pam_loginuid), so fastfetch cannot detect the WM from X or
+# from a process scan. These are how it (and similar tools) recognize it.
+export XDG_CURRENT_DESKTOP=ratpoison
+export XDG_SESSION_DESKTOP=ratpoison
+export DESKTOP_SESSION=ratpoison
+export XDG_SESSION_TYPE=x11
+# startx otherwise uses a throwaway ~/.serverauth.$$ and may leave
+# XAUTHORITY unset, so doas (as root) would look at /root/.Xauthority.
+export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
+xrdb -merge ~/.Xresources 2>/dev/null || true
+# Swedish layout (xorg.conf.d also sets XkbLayout se). setxkbmap is optional;
+# it is not built in the default X app set.
+command -v setxkbmap >/dev/null 2>&1 && setxkbmap se || true
+# Follow the virtio-gpu preferred mode (QEMU virtio-vga,xres,yres).
+# GTK without zoom-to-fit pushes a new preferred size when the window is
+# resized; re-run xrandr --auto so X tracks it. The loop exits when X dies.
+xrandr --auto >/dev/null 2>&1 || true
+(
+  while sleep 1; do
+    xrandr --auto >/dev/null 2>&1 || exit
+  done
+) &
+exec ratpoison
+EOF
+
+  cat > /home/gnu/.ratpoisonrc << 'EOF'
+# GNU ratpoison — keyboard-driven, screen-style prefix is C-t
+set border 1
+set padding 4 4 4 4
+set font "DejaVu Sans Mono:size=11"
+set bgcolor black
+set fgcolor green
+# Launchers
+bind c exec xterm
+bind e exec emacs
+bind b exec eww-open
+bind w exec ratpoison -c "windows"
+escape C-t
+# wallpaper (harmless no-op if xwallpaper wasn't built)
+exec xwallpaper --zoom ~/.config/wallpapers/libre.jpg
+exec xterm
+EOF
+  # C-t B: IceCat when it was built, otherwise Dillo (the 4 GB graphical browser).
+  # C-t d: Dillo when it was built, so it stays reachable if IceCat took B.
+  # C-t b stays EWW (the default browser).
+  if command -v icecat >/dev/null 2>&1; then
+    sed -i '/^bind b /a bind B exec icecat' /home/gnu/.ratpoisonrc
+  elif command -v dillo >/dev/null 2>&1; then
+    sed -i '/^bind b /a bind B exec dillo' /home/gnu/.ratpoisonrc
+  fi
+  if command -v dillo >/dev/null 2>&1; then
+    sed -i '/^bind b /a bind d exec dillo' /home/gnu/.ratpoisonrc
+    mkdir -p /home/gnu/.dillo
+    # cookiesrc is only read from ~/.dillo/ (not /etc/dillo); default is already DENY
+    [[ -e /home/gnu/.dillo/cookiesrc ]] || cp /etc/dillo/cookiesrc /home/gnu/.dillo/cookiesrc
+  fi
+
+  cat > /home/gnu/.Xresources << 'EOF'
+XTerm*faceName: DejaVu Sans Mono
+XTerm*faceSize: 11
+XTerm*background: black
+XTerm*foreground: green
+XTerm*saveLines: 10000
+EOF
+
+  # Auto-startx on login to tty1 (append to bash profile).
+  cat > /home/gnu/.bash_profile << 'EOF'
+[ -f ~/.bashrc ] && . ~/.bashrc
+export BROWSER=eww-open
+# Start the X session automatically on the first console.
+if [ -z "$DISPLAY" ] && [ "$(tty)" = "/dev/tty1" ]; then
+  # So startx uses ~/.Xauthority instead of a per-session ~/.serverauth.$$,
+  # and the variable is present for doas setenv.
+  export XAUTHORITY="$HOME/.Xauthority"
+  exec startx
+fi
+EOF
+
+  # Wallpaper image for ratpoison's xwallpaper (copied from the repo if present).
+  WP_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)/wallpapers/libre.jpg"
+  mkdir -p /home/gnu/.config/wallpapers
+  if [ -f "$WP_SRC" ]; then
+    cp "$WP_SRC" /home/gnu/.config/wallpapers/libre.jpg
+  else
+    warn "wallpaper not found at $WP_SRC — put libre.jpg in ~/.config/wallpapers/ by hand"
+  fi
+
+  chown -R gnu:gnu /home/gnu
+  mark_step user_setup
+fi
+
+# Apply even when user_setup is already checkpointed (a finished image
+# resumes through here without rebuilding the user).
+apply_desktop_fixes() {
+  mkdir -p /var/lib/xkb /etc/X11/xorg.conf.d
+  # virtio-gpu uses the built-in modesetting driver. Do not probe fbdev/vesa
+  # (those DDX modules are not built; the (EE) lines were harmless).
+  cat > /etc/X11/xorg.conf.d/10-disable-fbdev-vesa.conf << 'EOF'
+Section "Module"
+    Disable "fbdev"
+    Disable "vesa"
+EndSection
+EOF
+  place_libinput_drv || true
+  # Pointer + tablet catchalls so the virtio tablet (and leftover PS/2 mouse)
+  # use libinput. Keyboard catchall too, in case the packaged 40-libinput.conf
+  # is not on Xorg's path.
+  mkdir -p /etc/X11/xorg.conf.d
+  cat > /etc/X11/xorg.conf.d/40-libinput.conf << 'EOF'
+Section "InputClass"
+    Identifier "libinput keyboard catchall"
+    MatchIsKeyboard "on"
+    MatchDevicePath "/dev/input/event*"
+    Driver "libinput"
+    Option "XkbLayout" "se"
+    Option "XkbModel" "pc105"
+EndSection
+Section "InputClass"
+    Identifier "libinput pointer catchall"
+    MatchIsPointer "on"
+    MatchDevicePath "/dev/input/event*"
+    Driver "libinput"
+EndSection
+Section "InputClass"
+    Identifier "libinput tablet catchall"
+    MatchIsTablet "on"
+    MatchDevicePath "/dev/input/event*"
+    Driver "libinput"
+EndSection
+EOF
+  # Do not pin a mode here: X should use the virtio-gpu preferred size
+  # (QEMU virtio-vga,xres,yres, and later window resizes). Drop a leftover
+  # 1440x900 pin from an earlier boot-init.
+  rm -f /etc/X11/xorg.conf.d/20-screen.conf
+  if [[ -d /home/gnu ]]; then
+    cat > /home/gnu/.xinitrc << 'EOF'
+#!/bin/sh
+# Free desktop session: ratpoison window manager.
+# ratpoison is not EWMH-compliant, and /proc/*/loginuid is unset on this
+# system (no pam_loginuid), so fastfetch cannot detect the WM from X or
+# from a process scan. These are how it (and similar tools) recognize it.
+export XDG_CURRENT_DESKTOP=ratpoison
+export XDG_SESSION_DESKTOP=ratpoison
+export DESKTOP_SESSION=ratpoison
+export XDG_SESSION_TYPE=x11
+# startx otherwise uses a throwaway ~/.serverauth.$$ and may leave
+# XAUTHORITY unset, so doas (as root) would look at /root/.Xauthority.
+export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
+xrdb -merge ~/.Xresources 2>/dev/null || true
+# Swedish layout (xorg.conf.d also sets XkbLayout se). setxkbmap is optional;
+# it is not built in the default X app set.
+command -v setxkbmap >/dev/null 2>&1 && setxkbmap se || true
+# Follow the virtio-gpu preferred mode (QEMU virtio-vga,xres,yres).
+# GTK without zoom-to-fit pushes a new preferred size when the window is
+# resized; re-run xrandr --auto so X tracks it. The loop exits when X dies.
+xrandr --auto >/dev/null 2>&1 || true
+(
+  while sleep 1; do
+    xrandr --auto >/dev/null 2>&1 || exit
+  done
+) &
+exec ratpoison
+EOF
+    chmod +x /home/gnu/.xinitrc
+    chown gnu:gnu /home/gnu/.xinitrc 2>/dev/null || true
+    cat > /home/gnu/.bash_profile << 'EOF'
+[ -f ~/.bashrc ] && . ~/.bashrc
+export BROWSER=eww-open
+# Start the X session automatically on the first console.
+if [ -z "$DISPLAY" ] && [ "$(tty)" = "/dev/tty1" ]; then
+  # So startx uses ~/.Xauthority instead of a per-session ~/.serverauth.$$,
+  # and the variable is present for doas setenv.
+  export XAUTHORITY="$HOME/.Xauthority"
+  exec startx
+fi
+EOF
+    chown gnu:gnu /home/gnu/.bash_profile 2>/dev/null || true
+  fi
+  groupadd -f input
+  if id gnu >/dev/null 2>&1; then
+    usermod -aG input,video,audio,wheel gnu 2>/dev/null || true
+  fi
+  # C-t d starts Dillo; use an absolute path so the binding works even if
+  # the X session's PATH is short.
+  if command -v dillo >/dev/null 2>&1 && [[ -f /home/gnu/.ratpoisonrc ]]; then
+    if grep -qE '^bind d ' /home/gnu/.ratpoisonrc; then
+      sed -i 's|^bind d exec dillo$|bind d exec /usr/bin/dillo|' /home/gnu/.ratpoisonrc
+    elif grep -qE '^bind b ' /home/gnu/.ratpoisonrc; then
+      sed -i '/^bind b /a bind d exec /usr/bin/dillo' /home/gnu/.ratpoisonrc
+    else
+      printf '\nbind d exec /usr/bin/dillo\n' >> /home/gnu/.ratpoisonrc
+    fi
+    chown gnu:gnu /home/gnu/.ratpoisonrc
+  fi
+  install_os_release
+  install_fastfetch_look
+  install_swedish_keyboard
+  install_doas
+}
+apply_desktop_fixes
+
+# =============================================================================
+# 15. fastfetch — SLFS 13.1 (Supplemental LFS, ch. 3), system info tool.
+#     Only hard dep is CMake (built in phase 1, cmake_f). The book's
+#     ENABLE_SYSTEM_YYJSON=ON needs yyjson, which libre doesn't build, so it's
+#     OFF here: fastfetch then compiles its bundled src/3rdparty/yyjson.
+#     Non-fatal and left unchecked on failure, so a re-run retries it.
+# =============================================================================
+if ! step_done fastfetch; then
+  header "fastfetch ${FASTFETCH_VER} (SLFS 13.1, bundled yyjson)"
+  a=$(fetch "https://github.com/fastfetch-cli/fastfetch/archive/${FASTFETCH_VER}/fastfetch-${FASTFETCH_VER}.tar.gz") \
+    && bpkg "$a" bash -c "
+      mkdir build && cd build &&
+      cmake -D CMAKE_INSTALL_PREFIX=/usr    \
+            -D CMAKE_BUILD_TYPE=Release     \
+            -D BUILD_FLASHFETCH=OFF         \
+            -D ENABLE_SYSTEM_YYJSON=OFF     \
+            -D PACKAGES_REMOVE_DISABLED=ON  \
+            -D PACKAGES_DISABLE_CHOCO=ON    \
+            -D PACKAGES_DISABLE_MACPORTS=ON \
+            -D PACKAGES_DISABLE_SCOOP=ON    \
+            -D PACKAGES_DISABLE_WINGET=ON   \
+            .. &&
+      make -j${NPROC} &&
+      make install
+    " \
+    && mark_step fastfetch || warn "fastfetch failed — re-run to retry (nothing else depends on it)"
+fi
+# System-wide config: fastfetch falls back to /etc/xdg/fastfetch/config.jsonc
+# when the user has no ~/.config/fastfetch/config.jsonc. Same file blfs/setup
+# symlinks into ~/.config (Tokyo Night). Plus run it from gnu's interactive
+# bash, like legenddots' .zshrc does (guarded: no-op if fastfetch is missing).
+if ! step_done fastfetch_config; then
+  header "fastfetch config (/etc/xdg/fastfetch, Tokyo Night)"
+  install_os_release
+  install_fastfetch_look
+  if id gnu >/dev/null 2>&1 && ! grep -q 'legenddots: fastfetch' /home/gnu/.bashrc 2>/dev/null; then
+    cat >> /home/gnu/.bashrc << 'EOF'
+# legenddots: fastfetch on interactive shells (skipped on tty1, which execs startx)
+case $- in *i*)
+  if command -v fastfetch >/dev/null 2>&1 && { [ -n "$DISPLAY" ] || [ "$(tty)" != /dev/tty1 ]; }; then
+    fastfetch
+  fi ;;
+esac
+EOF
+    chown gnu:gnu /home/gnu/.bashrc
+  fi
+  mark_step fastfetch_config
+fi
+install_os_release
+install_fastfetch_look
+install_swedish_keyboard
+install_doas
+
+echo ""
+echo -e "${GREEN}── GNU/Linux-libre desktop complete ──${NC}"
+echo "Reboot, log in as 'gnu' (password: libre) on tty1 — X starts automatically"
+echo "into ratpoison. Prefix is C-t:  C-t c = xterm, C-t e = emacs, C-t b = EWW"
+echo "  (C-t B = IceCat if built, otherwise Dillo; C-t d = Dillo)."
+echo ""
+echo "100% free software: Linux-libre kernel, GNU Shepherd init, Xorg, ratpoison,"
+echo "GNU Emacs + EWW, Dillo (GNU IceCat on 16 GB). No nonfree firmware or blobs anywhere."
