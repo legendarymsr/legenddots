@@ -66,7 +66,7 @@ legenddots/
 │   └── legendfreq.c           frequency count of stdin lines, with bars
 ├── fetch.rs                   'fetch' — the manifesto spite binary, in Rust
 │
-├── init.lua                   Neovim config (lazy.nvim; yazi.nvim file manager)
+├── init.lua                   Neovim config (built-in vim.pack; yazi.nvim file manager)
 ├── lua/fetch.lua              :Fetch — Neovim sysinfo float
 ├── lua/nx11wm.lua             :Nx11wm — NX11WM (Neovim X11 Window Manager)
 ├── lua/nwc.lua                :Nwc — NWC (Neovim Wayland Compositor)
@@ -345,7 +345,7 @@ to the bootloader parameters.
 
 ## Neovim
 
-Config lives in `init.lua` (lazy.nvim) and `modules/home/nixvim.nix` (NixVim declarative).
+Config lives in `init.lua` (built-in `vim.pack`, Neovim 0.12+; no external plugin manager needed — update plugins with `:lua vim.pack.update()`) and `modules/home/nixvim.nix` (NixVim declarative).
 `:Fetch` opens a fastfetch-style float with a config summary (`lua/fetch.lua`; `q` or `Esc` closes it).
 
 ### Neovim as an X11 window manager (`:Nx11wm`)
