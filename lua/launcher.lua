@@ -58,7 +58,20 @@ function M.launch_tui(cmd)
   vim.cmd("startinsert")
 end
 
+local function tokyonight()
+  local bg, fg, blue = "#1a1b26", "#c0caf5", "#7aa2f7"
+  for _, g in ipairs({ "", "Prompt", "Results" }) do
+    vim.api.nvim_set_hl(0, "Telescope" .. g .. "Normal", { fg = fg, bg = bg })
+    vim.api.nvim_set_hl(0, "Telescope" .. g .. "Border", { fg = blue, bg = bg })
+    vim.api.nvim_set_hl(0, "Telescope" .. g .. "Title", { fg = blue, bg = bg, bold = true })
+  end
+  for k, v in pairs({ PromptPrefix = { fg = "#bb9af7", bg = bg, bold = true }, PromptCounter = { fg = "#565f89", bg = bg },
+    Selection = { fg = fg, bg = "#292e42", bold = true }, SelectionCaret = { fg = blue, bg = "#292e42" },
+    Matching = { fg = "#9ece6a", bold = true } }) do vim.api.nvim_set_hl(0, "Telescope" .. k, v) end
+end
+
 function M.open(opts)
+  tokyonight()
   opts = opts or {}
   local actions, state = require("telescope.actions"), require("telescope.actions.state")
   local on_select = opts.on_select or function(e) M.launch_tui(e.cmd) end
