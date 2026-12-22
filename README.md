@@ -68,6 +68,7 @@ legenddots/
 │
 ├── init.lua                   Neovim config (built-in vim.pack; yazi.nvim file manager)
 ├── lua/fetch.lua              :Fetch — Neovim sysinfo float
+├── lua/launcher.lua           :Launcher — fuzzy-finder app/TUI launcher (Neovim, NX11WM, NWC)
 ├── lua/nx11wm.lua             :Nx11wm — NX11WM (Neovim X11 Window Manager)
 ├── lua/nwc.lua                :Nwc — NWC (Neovim Wayland Compositor)
 ├── nwc/                       NWC — a minimal wlroots compositor (nwc.c, Makefile)
@@ -347,6 +348,7 @@ to the bootloader parameters.
 
 Config lives in `init.lua` (built-in `vim.pack`, Neovim 0.12+; no external plugin manager needed — update plugins with `:lua vim.pack.update()`) and `modules/home/nixvim.nix` (NixVim declarative).
 `:Fetch` opens a fastfetch-style float with a config summary (`lua/fetch.lua`; `q` or `Esc` closes it).
+`:Launcher` (`<leader>l`) opens a built-in Tokyo Night fuzzy-finder launcher (`lua/launcher.lua`) that searches `$PATH` executables and runs TUI programs directly inside a Neovim terminal (pass a command directly with `:Launcher htop`, or use `Tab` to add arguments).
 
 ### Neovim as an X11 window manager (`:Nx11wm`)
 
@@ -385,7 +387,7 @@ window, including Neovim's own:
 | Key | Action |
 |-----|--------|
 | `Alt+Shift+Return` | new terminal (`$NX11WM_TERMINAL`, else st with the font above, aterm, xterm, …) |
-| `Alt+d` | launcher (`$NX11WM_LAUNCHER`, else `dmenu_run`/`rofi`) |
+| `Alt+d` | built-in Neovim fuzzy-finder launcher (`$NX11WM_LAUNCHER` overrides) |
 | `Alt+j` / `Alt+k` | focus next / previous window |
 | `Alt+Shift+j` / `Alt+Shift+k` | move window down / up the stack |
 | `Alt+Return` | swap focused window with the master |
@@ -399,7 +401,7 @@ window, including Neovim's own:
 
 Tapping or clicking a window also focuses it. Commands: `:Nx11wm start|stop|status`,
 `:Nx11wm next|prev|zoom|close|float|nvim|grow|shrink`, `:Nx11wm layout [tile|bstack|monocle]`,
-`:Nx11wm view N`, `:Nx11wm send N`, `:Nx11wm term`, `:Nx11wmSpawn <command>`.
+`:Nx11wm view N`, `:Nx11wm send N`, `:Nx11wm term`, `:Nx11wm launcher`, `:Nx11wmSpawn <command>`.
 
 A portrait screen starts in `bstack` (master on top), a landscape one in
 `tile` (master on the left); rotating re-tiles. Dialogs float centred.
@@ -450,7 +452,7 @@ window:
 | `Alt+f` | toggle the focused window fullscreen |
 | `Alt+Shift+c` | close the focused window |
 | `Alt+Return` / `Alt+Shift+Return` | new terminal (`$NWC_TERMINAL`, else `foot -o csd.preferred=none`) |
-| `Alt+d` | launcher (`$NWC_LAUNCHER`, else fuzzel) |
+| `Alt+d` | focuses Neovim and opens the built-in fuzzy-finder launcher (`$NWC_LAUNCHER` overrides) |
 | `Alt+Esc` | quit the compositor |
 
 `Alt+h`, `Alt+l` and `Alt+Space` are deliberately left alone: tmux uses them
@@ -469,14 +471,14 @@ use the Alt keys above.
 | `<leader>wc` | `:Nwc close` | close this Neovim's window |
 | `<leader>wf` | `:Nwc full` | toggle this Neovim's window fullscreen |
 | `<leader>wt` | `:Nwc term` | new terminal (`$NWC_TERMINAL`, else `foot -o csd.preferred=none`) |
-| `<leader>wd` | `:Nwc launcher` | launcher (`$NWC_LAUNCHER`, else fuzzel/wofi/tofi-drun/bemenu-run) |
+| `<leader>wd` | `:Nwc launcher` | built-in Neovim fuzzy-finder launcher (`$NWC_LAUNCHER` overrides) |
 | `<leader>wq` | `:Nwc stop` | quit the compositor |
 
 Also `:Nwc start [command]|status`, `:Nwc scale <n>`, and `:NwcSpawn <command>`.
 From Lua: `require("nwc").send("focus next")`. From a shell inside the
 compositor: `echo 'focus next' | nc -U "$NWC_SOCK"`. The socket takes one
 command per line: `focus next`, `focus prev`, `close`, `fullscreen`,
-`exec <command>`, `scale <n>`, `quit`.
+`exec <command>`, `scale <n>`, `nvim <sock>`, `quit`.
 
 **Scale.** On a phone everything looks tiny at scale 1. Set `NWC_SCALE` before
 starting (try `2.5` on a ~1080p panel, or `3` if that's still small), or run

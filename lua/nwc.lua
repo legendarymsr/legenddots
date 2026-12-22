@@ -16,7 +16,7 @@ local M = {}
 M.config = {
   -- foot's csd=none: no titlebars, nwc has no decorations to offer
   terminal = nil,        -- nil = $NWC_TERMINAL or "foot -o csd.preferred=none"
-  launcher = nil,        -- nil = $NWC_LAUNCHER or fuzzel/wofi/tofi-drun/bemenu-run if installed
+  launcher = nil,        -- nil = $NWC_LAUNCHER or built-in Neovim fuzzy finder (lua/launcher.lua)
   startup = nil,         -- first window; nil = a terminal running nvim
   sock = nil,            -- nil = $XDG_RUNTIME_DIR/nwc.sock
   scale = nil,           -- nil = $NWC_SCALE; output scale (e.g. 2 or 2.5)
@@ -41,13 +41,20 @@ local function terminal()
   return M.config.terminal or os.getenv("NWC_TERMINAL") or "foot -o csd.preferred=none"
 end
 
-local function launcher()
-  if M.config.launcher then return M.config.launcher end
+local function external_launcher()
+  if M.config.launcher and M.config.launcher ~= "" then return M.config.launcher end
   local env = os.getenv("NWC_LAUNCHER")
   if env and env ~= "" then return env end
-  for _, l in ipairs({ "fuzzel", "wofi --show drun", "tofi-drun", "bemenu-run" }) do
-    if vim.fn.executable(l:match("%S+")) == 1 then return l end
+  return nil
+end
+
+local function term_exec(cmd)
+  local t = terminal()
+  local bin = t:match("^%S+")
+  if bin == "foot" then
+    return t .. " sh -c " .. vim.fn.shellescape(cmd)
   end
+  return t .. " -e sh -c " .. vim.fn.shellescape(cmd)
 end
 
 -- ── socket ───────────────────────────────────────────────────────────────────
@@ -58,18 +65,49 @@ local function sock_path()
 end
 
 -- M.send("focus next"): one command, one connection
-function M.send(cmd)
+function M.send(cmd, quiet)
   local path = sock_path()
-  if not path then return notify("not running — :Nwc start", vim.log.levels.WARN) end
+  if not path then
+    if not quiet then notify("not running — :Nwc start", vim.log.levels.WARN) end
+    return
+  end
   local pipe = vim.uv.new_pipe(false)
   pipe:connect(path, function(err)
     if err then
       pipe:close()
-      return notify("can't reach " .. path .. " (" .. err .. ")", vim.log.levels.ERROR)
+      if not quiet then notify("can't reach " .. path .. " (" .. err .. ")", vim.log.levels.ERROR) end
+      return
     end
     pipe:write(cmd .. "\n", function()
       pipe:shutdown(function() pipe:close() end)
     end)
+  end)
+end
+
+-- Register this Neovim's RPC server with nwc so global Alt+d can focus it and open the launcher.
+function M.register_nvim()
+  local srv = vim.v.servername
+  if not sock_path() or not srv or srv == "" then return end
+  M.send("nvim " .. srv, true)
+end
+
+function M.launcher()
+  local ext = external_launcher()
+  if ext then return M.send("exec " .. ext) end
+  if not sock_path() then return notify("not running — :Nwc start", vim.log.levels.WARN) end
+  M.register_nvim()
+  vim.schedule(function()
+    require("launcher").open({
+      mode = "gui",
+      title = "NWC Launcher",
+      on_select = function(entry)
+        if entry.terminal then
+          M.send("exec " .. term_exec(entry.cmd))
+        else
+          M.send("exec " .. entry.cmd)
+        end
+      end,
+    })
   end)
 end
 
@@ -92,7 +130,9 @@ function M.start(startup)
   end
   errs = {}
   -- the compositor's own Alt+Return / Alt+d use these
-  local env = { XDG_RUNTIME_DIR = rt, NWC_SOCK = sock, NWC_TERMINAL = terminal(), NWC_LAUNCHER = launcher() }
+  local env = { XDG_RUNTIME_DIR = rt, NWC_SOCK = sock, NWC_TERMINAL = terminal() }
+  local ext_launcher = external_launcher()
+  if ext_launcher then env.NWC_LAUNCHER = ext_launcher end
   local scale = M.config.scale or os.getenv("NWC_SCALE")
   if scale and scale ~= "" then env.NWC_SCALE = tostring(scale) end
   job = vim.fn.jobstart({ bin, "-s", startup }, {
@@ -137,11 +177,7 @@ local SUB = {
   close = function() M.send("close") end,
   full = function() M.send("fullscreen") end,
   term = function() M.send("exec " .. terminal()) end,
-  launcher = function()
-    local l = launcher()
-    if not l then return notify("no launcher — pkg install fuzzel (or set $NWC_LAUNCHER)", vim.log.levels.WARN) end
-    M.send("exec " .. l)
-  end,
+  launcher = M.launcher,
   spawn = function(c)
     if c == "" then return notify("spawn what?", vim.log.levels.WARN) end
     M.send("exec " .. c)

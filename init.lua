@@ -30,7 +30,7 @@ vim.opt.title = true              -- set the terminal window title to the file
 vim.opt.fillchars = { eob = " ", fold = " ", foldopen = "▾", foldsep = " ", foldclose = "▸" }
 
 -- lua/ sits next to this file in the repo; follow the real path so local
--- modules (gdbdap, fetch, nx11wm, nwc) work when only init.lua is symlinked
+-- modules (gdbdap, fetch, launcher, nx11wm, nwc) work when only init.lua is symlinked
 -- into ~/.config/nvim.
 local repo = vim.fn.fnamemodify(vim.fn.resolve(debug.getinfo(1, "S").source:sub(2)), ":h")
 if repo ~= "" and vim.fn.isdirectory(repo .. "/lua") == 1 then
@@ -385,19 +385,23 @@ vim.keymap.set("n", "<leader>bb", "<cmd>Telescope buffers<cr>", { desc = "List B
 vim.keymap.set("n", "<leader>t", ":vsplit | term<CR>i", { desc = "Open Terminal" })
 vim.keymap.set("t", "<Esc>", [[<C-><C-n>]], { desc = "Escape Terminal Mode" })
 
--- 7. FETCH (Neovim sysinfo)
+-- 7. FETCH (Neovim sysinfo) & LAUNCHER (Tokyo Night fuzzy finder — lua/launcher.lua)
 require("fetch")
+vim.api.nvim_create_user_command("Launcher", function(o) require("launcher").open_tui(o.args) end, {
+  nargs = "?", complete = "shellcmd", desc = "Fuzzy-finder TUI launcher inside Neovim",
+})
+vim.keymap.set("n", "<leader>l", function() require("launcher").open_tui() end, { desc = "Launcher (TUI)" })
 
 -- 8. NX11WM (Neovim X11 Window Manager — lua/nx11wm.lua)
 -- Only stubs here: the module (and libX11) load on first :Nx11wm, so Neovim
 -- without an X server never touches it.
 vim.api.nvim_create_user_command("Nx11wm", function(o) require("nx11wm").cmd(o.fargs) end, {
   nargs = "*",
-  desc = "X11 window manager: start|stop|status|next|prev|zoom|close|float|layout|view|send|nvim|term|spawn",
+  desc = "X11 window manager: start|stop|status|next|prev|zoom|close|float|layout|view|send|nvim|term|launcher|spawn",
   complete = function(_, line)
     if #vim.split(line, "%s+") > 2 then return {} end
     return { "start", "stop", "status", "next", "prev", "zoom", "close", "float", "layout",
-      "view", "send", "nvim", "term", "spawn", "grow", "shrink" }
+      "view", "send", "nvim", "term", "launcher", "spawn", "grow", "shrink" }
   end,
 })
 vim.api.nvim_create_user_command("Nx11wmSpawn", function(o) require("nx11wm").cmd({ "spawn", o.args }) end, {
@@ -420,4 +424,7 @@ vim.api.nvim_create_user_command("NwcSpawn", function(o) require("nwc").cmd({ "s
 })
 for key, sub in pairs({ j = "next", k = "prev", c = "close", f = "full", t = "term", d = "launcher", q = "stop" }) do
   vim.keymap.set("n", "<leader>w" .. key, function() require("nwc").cmd({ sub }) end, { desc = "Nwc " .. sub })
+end
+if vim.env.NWC_SOCK and vim.env.NWC_SOCK ~= "" then
+  vim.schedule(function() require("nwc").register_nvim() end)
 end

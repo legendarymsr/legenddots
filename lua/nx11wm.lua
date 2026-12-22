@@ -132,7 +132,7 @@ M.config = {
   layout = nil,          -- "tile" | "bstack" | "monocle"; nil = pick by screen shape
   workspaces = 9,
   terminal = nil,        -- nil = $NX11WM_TERMINAL or the first of st/aterm/xterm/...
-  launcher = nil,        -- nil = $NX11WM_LAUNCHER or dmenu_run/rofi if installed
+  launcher = nil,        -- nil = $NX11WM_LAUNCHER or built-in Neovim fuzzy finder (lua/launcher.lua)
   -- st has no runtime config file, so the font goes on its command line
   -- (pkg install ttf-jetbrains-mono) and the colours are sent as escape
   -- codes (see theme_terminal below and the st block in .zshrc).
@@ -483,18 +483,39 @@ function A.spawn(cmd)
   end)
 end
 
-function A.terminal()
+local function terminal_cmd()
   local t = S.cfg.terminal or os.getenv("NX11WM_TERMINAL")
     or first_exe({ "st", "aterm", "xterm", "alacritty", "kitty", "lxterminal", "xfce4-terminal" })
-  if not t then return notify("no X terminal found (pkg install st)", vim.log.levels.WARN) end
+  if not t then return nil end
   if t == "st" and S.cfg.st_font then t = "st -f " .. vim.fn.shellescape(S.cfg.st_font) end
+  return t
+end
+
+function A.terminal()
+  local t = terminal_cmd()
+  if not t then return notify("no X terminal found (pkg install st)", vim.log.levels.WARN) end
   A.spawn(t)
 end
 
 function A.launcher()
-  local l = S.cfg.launcher or os.getenv("NX11WM_LAUNCHER") or first_exe({ "dmenu_run", "rofi -show run" })
-  if not l then return notify("no launcher found (pkg install dmenu)", vim.log.levels.WARN) end
-  A.spawn(l)
+  local ext = S.cfg.launcher or os.getenv("NX11WM_LAUNCHER")
+  if ext and ext ~= "" then return A.spawn(ext) end
+  A.nvim()
+  vim.schedule(function()
+    require("launcher").open({
+      mode = "gui",
+      title = "NX11WM Launcher",
+      on_select = function(entry)
+        if entry.terminal then
+          local t = terminal_cmd()
+          if t then
+            return A.spawn(t .. " -e sh -c " .. vim.fn.shellescape(entry.cmd))
+          end
+        end
+        A.spawn(entry.cmd)
+      end,
+    })
+  end)
 end
 
 function A.quit() M.stop() end
@@ -783,7 +804,7 @@ local SUB = {
   start = M.start, stop = function() M.stop() end, status = M.status,
   next = A.next, prev = A.prev, zoom = A.zoom, close = A.close, float = A.float,
   layout = A.layout, view = A.view, send = A.send, nvim = A.nvim,
-  term = A.terminal, spawn = A.spawn,
+  term = A.terminal, launcher = A.launcher, spawn = A.spawn,
   grow = function() A.mfact(0.05) end, shrink = function() A.mfact(-0.05) end,
 }
 M.subcommands = vim.tbl_keys(SUB)

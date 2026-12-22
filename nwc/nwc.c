@@ -3,11 +3,11 @@
 // no mouse grabs. A few Alt keys are handled here, in whichever window has
 // focus, and are not passed on to the client:
 //   Alt+j / Alt+k focus next / prev     Alt+f fullscreen     Alt+Shift+c close
-//   Alt+Return, Alt+Shift+Return terminal ($NWC_TERMINAL)    Alt+d launcher ($NWC_LAUNCHER)
+//   Alt+Return, Alt+Shift+Return terminal ($NWC_TERMINAL)    Alt+d Neovim launcher ($NWC_LAUNCHER overrides)
 //   Alt+Esc quit
 // Alt+h, Alt+l and Alt+Space are left alone (tmux uses them). Everything else
 // is a text command on $NWC_SOCK (see lua/nwc.lua):
-//   focus next | focus prev | close | fullscreen | exec <cmd> | scale <n> | quit
+//   focus next | focus prev | close | fullscreen | exec <cmd> | scale <n> | nvim <sock> | quit
 
 #define _GNU_SOURCE
 #include <errno.h>
@@ -77,13 +77,14 @@ static struct {
 	struct wlr_xcursor_manager *xcursor;
 	struct wlr_seat *seat;
 	struct wl_list toplevels, outputs;
-	struct toplevel *focus;
+	struct toplevel *focus, *nvim_tl;
 	float scale;
 	int pw, ph; // last X/root or output size, in pixels
 	xcb_connection_t *xcb;
 	xcb_window_t xroot;
 	uint8_t randr_base; // 0 if no RandR
 	char sock[108];
+	char nvim_sock[108];
 	struct wl_listener new_output, new_toplevel, new_popup, layout_change, new_input,
 		motion, motion_abs, button, axis, frame, set_cursor, set_selection;
 } S;
@@ -153,6 +154,28 @@ static void spawn(const char *cmd) {
 	}
 }
 
+static void launch_nvim_launcher(void) {
+	if (S.nvim_sock[0] && access(S.nvim_sock, F_OK) == 0) {
+		struct toplevel *target = S.nvim_tl;
+		if (!target && !wl_list_empty(&S.toplevels))
+			target = wl_container_of(S.toplevels.next, target, link);
+		if (target) focus(target);
+		if (fork() == 0) {
+			signal(SIGCHLD, SIG_DFL);
+			setsid();
+			execlp("nvim", "nvim", "--server", S.nvim_sock,
+				"--remote-expr", "luaeval('require(\"nwc\").launcher()')", (char *)NULL);
+			_exit(1);
+		}
+		return;
+	}
+	const char *term = getenv("NWC_TERMINAL");
+	char cmd[512];
+	snprintf(cmd, sizeof cmd, "%s nvim -c 'Nwc launcher'",
+		(term && *term) ? term : "foot -o csd.preferred=none");
+	spawn(cmd);
+}
+
 // ---- keyboard
 
 static void kb_modifiers(struct wl_listener *l, void *data) {
@@ -187,7 +210,8 @@ static int alt_key(xkb_keysym_t sym, uint32_t mods) {
 	else if (sym == 'f') toggle_full();
 	else if (sym == 'd') {
 		cmd = getenv("NWC_LAUNCHER");
-		spawn(cmd && *cmd ? cmd : "fuzzel");
+		if (cmd && *cmd) spawn(cmd);
+		else launch_nvim_launcher();
 	}
 	else return 0;
 	return 1;
@@ -326,6 +350,7 @@ static void tl_map(struct wl_listener *l, void *data) {
 static void tl_unmap(struct wl_listener *l, void *data) {
 	struct toplevel *t = wl_container_of(l, t, unmap);
 	wl_list_remove(&t->link);
+	if (S.nvim_tl == t) S.nvim_tl = NULL;
 	if (S.focus == t) {
 		S.focus = NULL;
 		if (!wl_list_empty(&S.toplevels))
@@ -350,6 +375,7 @@ static void tl_fullscreen(struct wl_listener *l, void *data) {
 
 static void tl_destroy(struct wl_listener *l, void *data) {
 	struct toplevel *t = wl_container_of(l, t, destroy);
+	if (S.nvim_tl == t) S.nvim_tl = NULL;
 	wl_list_remove(&t->map.link);
 	wl_list_remove(&t->unmap.link);
 	wl_list_remove(&t->commit.link);
@@ -612,6 +638,11 @@ static void run(char *line) {
 			wlr_log(WLR_INFO, "nwc: scale %.2f", S.scale);
 			commit_outputs();
 		}
+	}
+	else if (!strncmp(line, "nvim ", 5)) {
+		snprintf(S.nvim_sock, sizeof S.nvim_sock, "%s", line + 5);
+		S.nvim_tl = S.focus ? S.focus :
+			(!wl_list_empty(&S.toplevels) ? wl_container_of(S.toplevels.next, (struct toplevel *)0, link) : NULL);
 	}
 	else if (!strcmp(line, "quit")) wl_display_terminate(S.display);
 	else wlr_log(WLR_ERROR, "nwc: unknown command '%s'", line);
