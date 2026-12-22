@@ -752,62 +752,38 @@ function M.launch_tui(cmd)
 
   hl_setup()
 
-  local cols = vim.o.columns
-  local rows = vim.o.lines - vim.o.cmdheight
-  local compact = (cols < 100 or rows < 30)
-  local w = compact and cols or math.floor(cols * 0.92)
-  local h = compact and math.max(1, rows) or math.floor(rows * 0.90)
-  local r = compact and 0 or math.floor((rows - h) / 2)
-  local c = compact and 0 or math.floor((cols - w) / 2)
-
-  local prev_win = vim.api.nvim_get_current_win()
+  -- Open the command in a real second window: side by side on wide screens,
+  -- stacked on narrow ones (Termux phones).
+  if vim.o.columns >= 120 then
+    vim.cmd("botright vsplit")
+  else
+    vim.cmd("botright split")
+  end
+  local win = vim.api.nvim_get_current_win()
   local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_win_set_buf(win, buf)
   vim.bo[buf].bufhidden = "wipe"
   vim.bo[buf].swapfile = false
 
-  local win_opts = {
-    relative = "editor",
-    row = r,
-    col = c,
-    width = w,
-    height = h,
-    style = "minimal",
-    border = compact and "none" or "rounded",
-    zindex = 55,
-  }
-  if not compact then
-    win_opts.title = { { " " .. cmd .. " ", "LauncherTitle" } }
-    win_opts.title_pos = "left"
-  end
-
-  local win = vim.api.nvim_open_win(buf, true, win_opts)
-  vim.wo[win].winhighlight = "Normal:LauncherNormal,FloatBorder:LauncherBorder,FloatTitle:LauncherTitle"
-
-  -- Let <Esc> reach TUI programs (htop, links, yazi, lazygit); <C-><C-n> still leaves terminal mode.
+  -- Let <Esc> reach TUI programs (htop, links, yazi, lazygit); <C-\><C-n> still leaves terminal mode.
   vim.keymap.set("t", "<Esc>", "<Esc>", { buffer = buf, noremap = true, silent = true })
 
   local function close_term()
-    if vim.api.nvim_win_is_valid(win) then pcall(vim.api.nvim_win_close, win, true) end
+    if vim.api.nvim_win_is_valid(win) and #vim.api.nvim_list_wins() > 1 then
+      pcall(vim.api.nvim_win_close, win, true)
+    end
     if vim.api.nvim_buf_is_valid(buf) then pcall(vim.api.nvim_buf_delete, buf, { force = true }) end
-    if vim.api.nvim_win_is_valid(prev_win) then pcall(vim.api.nvim_set_current_win, prev_win) end
   end
 
+  -- Keep the window open after exit so output stays visible; q closes it.
   local function on_exit(_, code)
     vim.schedule(function()
-      if code == 0 then
-        close_term()
-      elseif vim.api.nvim_buf_is_valid(buf) then
-        pcall(vim.cmd, "stopinsert")
-        for _, k in ipairs({ "q", "<Esc>", "<CR>" }) do
-          vim.keymap.set("n", k, close_term, { buffer = buf, nowait = true, silent = true })
-        end
-        if not compact and vim.api.nvim_win_is_valid(win) then
-          pcall(vim.api.nvim_win_set_config, win, {
-            title = { { (" %s (exit %d — press q/Esc to close) "):format(cmd, code), "LauncherBadgeRun" } },
-            title_pos = "left",
-          })
-        end
-      end
+      if not vim.api.nvim_buf_is_valid(buf) then return end
+      if vim.api.nvim_get_current_buf() == buf then pcall(vim.cmd, "stopinsert") end
+      vim.keymap.set("n", "q", close_term, { buffer = buf, nowait = true, silent = true })
+      local msg = code == 0 and (cmd .. " finished, q to close")
+        or (cmd .. (" exited %d, q to close"):format(code))
+      vim.api.nvim_echo({ { msg, "LauncherBadgeRun" } }, false, {})
     end)
   end
 
