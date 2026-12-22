@@ -392,6 +392,16 @@ vim.api.nvim_create_user_command("Launcher", function(o) require("launcher").ope
 })
 vim.keymap.set("n", "<leader>l", function() require("launcher").open_tui() end, { desc = "Launcher (TUI)" })
 
+-- 7b. VIDEDIT (plain-text .ved timelines → mpv preview / ffmpeg render — lua/videdit.lua)
+local function ved(f) return function(o) require("videdit")[f](o.args) end end
+vim.api.nvim_create_user_command("VidEdit", ved("open"), { nargs = "?", complete = "file" })
+vim.api.nvim_create_user_command("VidPreview", ved("preview"), {})
+vim.api.nvim_create_user_command("VidPreviewAll", ved("preview_all"), {})
+vim.api.nvim_create_user_command("VidRender", ved("render"), { nargs = "?", complete = "file" })
+vim.api.nvim_create_user_command("VidInfo", ved("info"), {})
+vim.api.nvim_create_autocmd({ "BufRead", "BufNewFile" }, { pattern = "*.ved",
+  callback = function(e) require("videdit").attach(e.buf) end })
+
 -- 8. NX11WM (Neovim X11 Window Manager — lua/nx11wm.lua)
 -- Only stubs here: the module (and libX11) load on first :Nx11wm, so Neovim
 -- without an X server never touches it.

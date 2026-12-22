@@ -69,6 +69,7 @@ legenddots/
 ├── init.lua                   Neovim config (built-in vim.pack; yazi.nvim file manager)
 ├── lua/fetch.lua              :Fetch — Neovim sysinfo float
 ├── lua/launcher.lua           :Launcher — Telescope $PATH launcher (Neovim, NX11WM, NWC)
+├── lua/videdit.lua            :VidEdit — plain-text video timelines (ffmpeg + mpv)
 ├── lua/nx11wm.lua             :Nx11wm — NX11WM (Neovim X11 Window Manager)
 ├── lua/nwc.lua                :Nwc — NWC (Neovim Wayland Compositor)
 ├── nwc/                       NWC — a minimal wlroots compositor (nwc.c, Makefile)
@@ -349,6 +350,17 @@ to the bootloader parameters.
 Config lives in `init.lua` (built-in `vim.pack`, Neovim 0.12+; no external plugin manager needed — update plugins with `:lua vim.pack.update()`) and `modules/home/nixvim.nix` (NixVim declarative).
 `:Fetch` opens a fastfetch-style float with a config summary (`lua/fetch.lua`; `q` or `Esc` closes it).
 `:Launcher` (`<leader>l`) opens a dmenu_run-style Telescope picker (`lua/launcher.lua`) over `$PATH` executables. The chosen program opens in a separate terminal: a new Termux session on Termux (needs `allow-external-apps = true` in `~/.termux/termux.properties`), or a new desktop terminal window (`$TERMINAL`, else `foot` on Wayland / `st` on X11, then other common terminals). On a bare TTY it opens in a new Neovim tab. When the program exits, its output stays up until you press Enter. Pass a command directly with `:Launcher htop`, or type a full command with arguments in the prompt and press Enter.
+
+`:VidEdit [file]` (or any `*.ved` file) turns a buffer into a plain-text video timeline (`lua/videdit.lua`, needs `ffmpeg`, `ffprobe`, `mpv`). One clip per line, `#` comments, paths relative to the timeline:
+
+```
+# path [start-end] [speed=1.5] [mute] [vol=0.5] [text="caption"]
+intro.mp4 00:00-00:05
+"my clip.mp4" 12.5-20 speed=1.5 text="sped up"
+outro.mp4 -10 mute
+```
+
+`<leader>vp` / `:VidPreview` plays the current line in `mpv` (in a terminal tab with `--vo=tct` when there is no display), `<leader>va` / `:VidPreviewAll` plays the whole timeline instantly via `edl://`, `<leader>vr` / `:VidRender [out.mp4]` renders it with `ffmpeg` in the background (720p30, clips without audio get silence), and `<leader>vi` / `:VidInfo` shows the clip's duration, resolution, fps and codecs.
 
 ### Neovim as an X11 window manager (`:Nx11wm`)
 
