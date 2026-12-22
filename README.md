@@ -348,7 +348,7 @@ to the bootloader parameters.
 
 Config lives in `init.lua` (built-in `vim.pack`, Neovim 0.12+; no external plugin manager needed — update plugins with `:lua vim.pack.update()`) and `modules/home/nixvim.nix` (NixVim declarative).
 `:Fetch` opens a fastfetch-style float with a config summary (`lua/fetch.lua`; `q` or `Esc` closes it).
-`:Launcher` (`<leader>l`) opens a built-in Tokyo Night fuzzy-finder launcher (`lua/launcher.lua`) that searches `$PATH` executables and runs programs in a second Neovim terminal window (a side split on wide screens, below on narrow ones). The window stays open after the program exits so its output stays visible; press `q` to close it (pass a command directly with `:Launcher htop`, or use `Tab` to add arguments).
+`:Launcher` (`<leader>l`) opens a Tokyo Night fuzzy-finder launcher (`lua/launcher.lua`, using Neovim's built-in `matchfuzzypos()`) over `$PATH` executables. The chosen program opens in a separate terminal: a new Termux session on Termux (needs `allow-external-apps = true` in `~/.termux/termux.properties`), or a new desktop terminal window (`$TERMINAL`, else `foot` on Wayland / `st` on X11, then other common terminals). On a bare TTY it opens in a new Neovim tab. When the program exits, its output stays up until you press Enter. Pass a command directly with `:Launcher htop`, or use `Tab` to add arguments.
 
 ### Neovim as an X11 window manager (`:Nx11wm`)
 
