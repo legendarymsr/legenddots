@@ -45,6 +45,11 @@
 #include <xcb/xcb.h>
 #include <xkbcommon/xkbcommon.h>
 
+#define ADD(sig, l, fn) ((l).notify = (fn), wl_signal_add(&(sig), &(l)))
+#define RM(...) do { struct wl_listener *ls_[] = {__VA_ARGS__}; \
+	for (size_t i_ = 0; i_ < sizeof ls_ / sizeof *ls_; i_++) wl_list_remove(&ls_[i_]->link); } while (0)
+#define DEFAULT_TERM "foot -o csd.preferred=none"
+
 struct toplevel {
 	struct wl_list link;
 	struct wlr_xdg_toplevel *xdg;
@@ -89,6 +94,17 @@ static struct {
 		motion, motion_abs, button, axis, frame, set_cursor, set_selection;
 } S;
 
+static void run(const char *line);
+
+static struct toplevel *first(void) {
+	return wl_list_empty(&S.toplevels) ? NULL : wl_container_of(S.toplevels.next, (struct toplevel *)0, link);
+}
+
+static const char *env_or(const char *name, const char *def) {
+	const char *v = getenv(name);
+	return v && *v ? v : def;
+}
+
 static void arrange(void) {
 	struct wlr_box b = {0};
 	wlr_output_layout_get_box(S.layout, NULL, &b);
@@ -121,12 +137,6 @@ static void arrange(void) {
 	}
 }
 
-static void notify_scales(void) {
-	struct toplevel *t;
-	wl_list_for_each(t, &S.toplevels, link)
-		wlr_fractional_scale_v1_notify_scale(t->xdg->base->surface, S.scale);
-}
-
 static void focus(struct toplevel *t) {
 	if (S.focus == t) return;
 	if (S.focus) wlr_xdg_toplevel_set_activated(S.focus->xdg, false);
@@ -145,34 +155,29 @@ static void cycle(int dir) {
 	if (l != &S.toplevels) focus(wl_container_of(l, (struct toplevel *)0, link));
 }
 
-static void spawn(const char *cmd) {
+static void spawnv(char *const argv[]) {
 	if (fork() == 0) {
 		signal(SIGCHLD, SIG_DFL);
 		setsid();
-		execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+		execvp(argv[0], argv);
 		_exit(1);
 	}
 }
 
+static void spawn(const char *cmd) {
+	spawnv((char *const[]){"/bin/sh", "-c", (char *)cmd, NULL});
+}
+
 static void launch_nvim_launcher(void) {
 	if (S.nvim_sock[0] && access(S.nvim_sock, F_OK) == 0) {
-		struct toplevel *target = S.nvim_tl;
-		if (!target && !wl_list_empty(&S.toplevels))
-			target = wl_container_of(S.toplevels.next, target, link);
+		struct toplevel *target = S.nvim_tl ? S.nvim_tl : first();
 		if (target) focus(target);
-		if (fork() == 0) {
-			signal(SIGCHLD, SIG_DFL);
-			setsid();
-			execlp("nvim", "nvim", "--server", S.nvim_sock,
-				"--remote-expr", "luaeval('require(\"nwc\").launcher()')", (char *)NULL);
-			_exit(1);
-		}
+		spawnv((char *const[]){"nvim", "--server", S.nvim_sock,
+			"--remote-expr", "luaeval('require(\"nwc\").launcher()')", NULL});
 		return;
 	}
-	const char *term = getenv("NWC_TERMINAL");
 	char cmd[512];
-	snprintf(cmd, sizeof cmd, "%s nvim -c 'Nwc launcher'",
-		(term && *term) ? term : "foot -o csd.preferred=none");
+	snprintf(cmd, sizeof cmd, "%s nvim -c 'Nwc launcher'", env_or("NWC_TERMINAL", DEFAULT_TERM));
 	spawn(cmd);
 }
 
@@ -184,33 +189,19 @@ static void kb_modifiers(struct wl_listener *l, void *data) {
 	wlr_seat_keyboard_notify_modifiers(S.seat, &k->wlr->modifiers);
 }
 
-static void close_focused(void) {
-	if (S.focus) wlr_xdg_toplevel_send_close(S.focus->xdg);
-}
-
-static void toggle_full(void) {
-	if (!S.focus) return;
-	S.focus->full = !S.focus->full;
-	arrange();
-}
-
 // Alt (and optionally Shift) + key, in any window. Returns 1 if it was ours.
 static int alt_key(xkb_keysym_t sym, uint32_t mods) {
-	const char *cmd;
 	int shift = mods & WLR_MODIFIER_SHIFT;
-	if (sym == XKB_KEY_Escape) wl_display_terminate(S.display);
-	else if (sym == XKB_KEY_Return) {
-		cmd = getenv("NWC_TERMINAL");
-		spawn(cmd && *cmd ? cmd : "foot -o csd.preferred=none");
-	}
-	else if (shift && sym == 'c') close_focused();
+	if (sym == XKB_KEY_Escape) run("quit");
+	else if (sym == XKB_KEY_Return) spawn(env_or("NWC_TERMINAL", DEFAULT_TERM));
+	else if (shift && sym == 'c') run("close");
 	else if (shift) return 0;
-	else if (sym == 'j') cycle(1);
-	else if (sym == 'k') cycle(-1);
-	else if (sym == 'f') toggle_full();
+	else if (sym == 'j') run("focus next");
+	else if (sym == 'k') run("focus prev");
+	else if (sym == 'f') run("fullscreen");
 	else if (sym == 'd') {
-		cmd = getenv("NWC_LAUNCHER");
-		if (cmd && *cmd) spawn(cmd);
+		const char *cmd = env_or("NWC_LAUNCHER", NULL);
+		if (cmd) spawn(cmd);
 		else launch_nvim_launcher();
 	}
 	else return 0;
@@ -243,9 +234,7 @@ static void kb_key(struct wl_listener *l, void *data) {
 
 static void kb_destroy(struct wl_listener *l, void *data) {
 	struct keyboard *k = wl_container_of(l, k, destroy);
-	wl_list_remove(&k->modifiers.link);
-	wl_list_remove(&k->key.link);
-	wl_list_remove(&k->destroy.link);
+	RM(&k->modifiers, &k->key, &k->destroy);
 	free(k);
 }
 
@@ -262,12 +251,9 @@ static void new_input(struct wl_listener *l, void *data) {
 	xkb_keymap_unref(map);
 	xkb_context_unref(ctx);
 	wlr_keyboard_set_repeat_info(k->wlr, 25, 600);
-	k->modifiers.notify = kb_modifiers;
-	wl_signal_add(&k->wlr->events.modifiers, &k->modifiers);
-	k->key.notify = kb_key;
-	wl_signal_add(&k->wlr->events.key, &k->key);
-	k->destroy.notify = kb_destroy;
-	wl_signal_add(&dev->events.destroy, &k->destroy);
+	ADD(k->wlr->events.modifiers, k->modifiers, kb_modifiers);
+	ADD(k->wlr->events.key, k->key, kb_key);
+	ADD(dev->events.destroy, k->destroy, kb_destroy);
 	wlr_seat_set_keyboard(S.seat, k->wlr);
 }
 
@@ -353,8 +339,7 @@ static void tl_unmap(struct wl_listener *l, void *data) {
 	if (S.nvim_tl == t) S.nvim_tl = NULL;
 	if (S.focus == t) {
 		S.focus = NULL;
-		if (!wl_list_empty(&S.toplevels))
-			focus(wl_container_of(S.toplevels.next, t, link));
+		if (first()) focus(first());
 		else wlr_seat_keyboard_notify_clear_focus(S.seat);
 	}
 	arrange();
@@ -376,11 +361,7 @@ static void tl_fullscreen(struct wl_listener *l, void *data) {
 static void tl_destroy(struct wl_listener *l, void *data) {
 	struct toplevel *t = wl_container_of(l, t, destroy);
 	if (S.nvim_tl == t) S.nvim_tl = NULL;
-	wl_list_remove(&t->map.link);
-	wl_list_remove(&t->unmap.link);
-	wl_list_remove(&t->commit.link);
-	wl_list_remove(&t->destroy.link);
-	wl_list_remove(&t->fullscreen.link);
+	RM(&t->map, &t->unmap, &t->commit, &t->destroy, &t->fullscreen);
 	free(t);
 }
 
@@ -391,18 +372,12 @@ static void new_toplevel(struct wl_listener *l, void *data) {
 	t->tree = wlr_scene_xdg_surface_create(&S.scene->tree, x->base);
 	t->tree->node.data = t;
 	x->base->data = t->tree; // popups look this up to attach to the parent
-	t->map.notify = tl_map;
-	wl_signal_add(&x->base->surface->events.map, &t->map);
-	t->unmap.notify = tl_unmap;
-	wl_signal_add(&x->base->surface->events.unmap, &t->unmap);
-	t->commit.notify = tl_commit;
-	wl_signal_add(&x->base->surface->events.commit, &t->commit);
-	t->destroy.notify = tl_destroy;
-	wl_signal_add(&x->events.destroy, &t->destroy);
-	t->fullscreen.notify = tl_fullscreen;
-	wl_signal_add(&x->events.request_fullscreen, &t->fullscreen);
+	ADD(x->base->surface->events.map, t->map, tl_map);
+	ADD(x->base->surface->events.unmap, t->unmap, tl_unmap);
+	ADD(x->base->surface->events.commit, t->commit, tl_commit);
+	ADD(x->events.destroy, t->destroy, tl_destroy);
+	ADD(x->events.request_fullscreen, t->fullscreen, tl_fullscreen);
 }
-
 
 // ---- popups (menus, context menus, dropdowns)
 
@@ -420,12 +395,10 @@ static void popup_unconstrain(struct wlr_xdg_popup *xdg) {
 	if (!xs || !xs->data) return;
 	int lx, ly;
 	wlr_scene_node_coords(&((struct wlr_scene_tree *)xs->data)->node, &lx, &ly);
-	struct wlr_box layout = {0}, box;
-	wlr_output_layout_get_box(S.layout, NULL, &layout);
-	box.x = layout.x - lx;
-	box.y = layout.y - ly;
-	box.width = layout.width;
-	box.height = layout.height;
+	struct wlr_box box = {0};
+	wlr_output_layout_get_box(S.layout, NULL, &box);
+	box.x -= lx;
+	box.y -= ly;
 	wlr_xdg_popup_unconstrain_from_box(xdg, &box);
 }
 
@@ -440,8 +413,7 @@ static void popup_commit(struct wl_listener *l, void *data) {
 
 static void popup_destroy(struct wl_listener *l, void *data) {
 	struct popup *p = wl_container_of(l, p, destroy);
-	wl_list_remove(&p->commit.link);
-	wl_list_remove(&p->destroy.link);
+	RM(&p->commit, &p->destroy);
 	free(p);
 }
 
@@ -452,10 +424,8 @@ static void new_popup(struct wl_listener *l, void *data) {
 	struct popup *p = calloc(1, sizeof *p);
 	p->xdg = xdg;
 	xdg->base->data = wlr_scene_xdg_surface_create(parent->data, xdg->base);
-	p->commit.notify = popup_commit;
-	wl_signal_add(&xdg->base->surface->events.commit, &p->commit);
-	p->destroy.notify = popup_destroy;
-	wl_signal_add(&xdg->events.destroy, &p->destroy);
+	ADD(xdg->base->surface->events.commit, p->commit, popup_commit);
+	ADD(xdg->events.destroy, p->destroy, popup_destroy);
 }
 
 // ---- outputs
@@ -477,9 +447,7 @@ static void out_request_state(struct wl_listener *l, void *data) {
 
 static void out_destroy(struct wl_listener *l, void *data) {
 	struct output *o = wl_container_of(l, o, destroy);
-	wl_list_remove(&o->frame.link);
-	wl_list_remove(&o->request_state.link);
-	wl_list_remove(&o->destroy.link);
+	RM(&o->frame, &o->request_state, &o->destroy);
 	wl_list_remove(&o->link);
 	free(o);
 	if (wl_list_empty(&S.outputs)) wl_display_terminate(S.display); // window closed
@@ -497,53 +465,33 @@ static float scale_from_mm(int px_w, int px_h, int mm_w, int mm_h) {
 	return snap_scale(dpi / 96);
 }
 
-// recommit every output with S.scale and, on the X11 backend, the root size
+// commit with S.scale and, on the X11 backend, the root size
+static void commit_output(struct wlr_output *wo) {
+	struct wlr_output_state st;
+	wlr_output_state_init(&st);
+	wlr_output_state_set_enabled(&st, true);
+	wlr_output_state_set_scale(&st, S.scale);
+	struct wlr_output_mode *m;
+	if (S.pw > 0 && S.ph > 0) wlr_output_state_set_custom_mode(&st, S.pw, S.ph, 0);
+	else if ((m = wlr_output_preferred_mode(wo))) wlr_output_state_set_mode(&st, m);
+	wlr_output_commit_state(wo, &st);
+	wlr_output_state_finish(&st);
+}
+
 static void commit_outputs(void) {
 	struct output *o;
-	wl_list_for_each(o, &S.outputs, link) {
-		struct wlr_output_state st;
-		wlr_output_state_init(&st);
-		wlr_output_state_set_enabled(&st, true);
-		wlr_output_state_set_scale(&st, S.scale);
-		if (S.pw > 0 && S.ph > 0)
-			wlr_output_state_set_custom_mode(&st, S.pw, S.ph, 0);
-		else {
-			struct wlr_output_mode *m = wlr_output_preferred_mode(o->wlr);
-			if (m) wlr_output_state_set_mode(&st, m);
-		}
-		wlr_output_commit_state(o->wlr, &st);
-		wlr_output_state_finish(&st);
-	}
+	wl_list_for_each(o, &S.outputs, link) commit_output(o->wlr);
 	if (S.xcursor) {
 		wlr_xcursor_manager_load(S.xcursor, S.scale);
 		wlr_cursor_set_xcursor(S.cursor, S.xcursor, "default");
 	}
-	notify_scales();
+	struct toplevel *t;
+	wl_list_for_each(t, &S.toplevels, link)
+		wlr_fractional_scale_v1_notify_scale(t->xdg->base->surface, S.scale);
 	arrange();
 }
 
-static int x_read(int *w, int *h, int *mm_w, int *mm_h) {
-	if (!S.xcb) return 0;
-	xcb_screen_t *s = xcb_setup_roots_iterator(xcb_get_setup(S.xcb)).data;
-	if (!s) return 0;
-	*w = s->width_in_pixels;
-	*h = s->height_in_pixels;
-	if (mm_w) *mm_w = s->width_in_millimeters;
-	if (mm_h) *mm_h = s->height_in_millimeters;
-	return *w > 0 && *h > 0;
-}
-
-static void x_apply_size(int w, int h) {
-	if (w <= 0 || h <= 0 || (w == S.pw && h == S.ph)) return;
-	S.pw = w;
-	S.ph = h;
-	wlr_log(WLR_INFO, "nwc: output %dx%d, scale %.2f (logical %dx%d)",
-		w, h, S.scale, (int)(w / S.scale), (int)(h / S.scale));
-	commit_outputs();
-}
-
 static int on_xcb(int fd, uint32_t mask, void *data) {
-	(void)fd; (void)mask; (void)data;
 	xcb_generic_event_t *ev;
 	while ((ev = xcb_poll_for_event(S.xcb))) {
 		uint8_t t = ev->response_type & 0x7f;
@@ -557,23 +505,29 @@ static int on_xcb(int fd, uint32_t mask, void *data) {
 			if (e->window == S.xroot) { w = e->width; h = e->height; }
 		}
 		free(ev);
-		if (w > 0 && h > 0) x_apply_size(w, h);
+		if (w <= 0 || h <= 0 || (w == S.pw && h == S.ph)) continue;
+		S.pw = w;
+		S.ph = h;
+		wlr_log(WLR_INFO, "nwc: output %dx%d, scale %.2f (logical %dx%d)",
+			w, h, S.scale, (int)(w / S.scale), (int)(h / S.scale));
+		commit_outputs();
 	}
 	if (xcb_connection_has_error(S.xcb))
 		wlr_log(WLR_ERROR, "nwc: xcb connection lost");
 	return 0;
 }
 
-// persistent X connection: initial size + DPI, then RandR / ConfigureNotify
-static void x_init(void) {
-	if (!getenv("DISPLAY")) return;
+// persistent X connection: returns the screen (initial size + DPI), then RandR / ConfigureNotify
+static xcb_screen_t *x_init(void) {
+	if (!getenv("DISPLAY")) return NULL;
 	S.xcb = xcb_connect(NULL, NULL);
 	if (xcb_connection_has_error(S.xcb)) {
 		xcb_disconnect(S.xcb);
 		S.xcb = NULL;
-		return;
+		return NULL;
 	}
 	xcb_screen_t *s = xcb_setup_roots_iterator(xcb_get_setup(S.xcb)).data;
+	if (!s) return NULL;
 	S.xroot = s->root;
 	const xcb_query_extension_reply_t *ext = xcb_get_extension_data(S.xcb, &xcb_randr_id);
 	if (ext && ext->present) {
@@ -588,32 +542,19 @@ static void x_init(void) {
 	xcb_flush(S.xcb);
 	wl_event_loop_add_fd(wl_display_get_event_loop(S.display),
 		xcb_get_file_descriptor(S.xcb), WL_EVENT_READABLE, on_xcb, NULL);
+	return s;
 }
 
 static void new_output(struct wl_listener *l, void *data) {
 	struct wlr_output *wo = data;
 	wlr_output_init_render(wo, S.allocator, S.renderer);
-	struct wlr_output_state st;
-	wlr_output_state_init(&st);
-	wlr_output_state_set_enabled(&st, true);
-	wlr_output_state_set_scale(&st, S.scale);
-	if (S.pw > 0 && S.ph > 0)
-		wlr_output_state_set_custom_mode(&st, S.pw, S.ph, 0);
-	else {
-		struct wlr_output_mode *m = wlr_output_preferred_mode(wo);
-		if (m) wlr_output_state_set_mode(&st, m);
-	}
-	wlr_output_commit_state(wo, &st);
-	wlr_output_state_finish(&st);
+	commit_output(wo);
 
 	struct output *o = calloc(1, sizeof *o);
 	o->wlr = wo;
-	o->frame.notify = out_frame;
-	wl_signal_add(&wo->events.frame, &o->frame);
-	o->request_state.notify = out_request_state;
-	wl_signal_add(&wo->events.request_state, &o->request_state);
-	o->destroy.notify = out_destroy;
-	wl_signal_add(&wo->events.destroy, &o->destroy);
+	ADD(wo->events.frame, o->frame, out_frame);
+	ADD(wo->events.request_state, o->request_state, out_request_state);
+	ADD(wo->events.destroy, o->destroy, out_destroy);
 	wl_list_insert(&S.outputs, &o->link);
 	struct wlr_output_layout_output *lo = wlr_output_layout_add_auto(S.layout, wo);
 	wlr_scene_output_layout_add_output(S.scene_layout, lo, wlr_scene_output_create(S.scene, wo));
@@ -625,11 +566,11 @@ static void layout_change(struct wl_listener *l, void *data) {
 
 // ---- control socket: one command per line
 
-static void run(char *line) {
+static void run(const char *line) {
 	if (!strcmp(line, "focus next")) cycle(1);
 	else if (!strcmp(line, "focus prev")) cycle(-1);
-	else if (!strcmp(line, "close")) close_focused();
-	else if (!strcmp(line, "fullscreen")) toggle_full();
+	else if (!strcmp(line, "close")) { if (S.focus) wlr_xdg_toplevel_send_close(S.focus->xdg); }
+	else if (!strcmp(line, "fullscreen")) { if (S.focus) S.focus->full = !S.focus->full, arrange(); }
 	else if (!strncmp(line, "exec ", 5)) spawn(line + 5);
 	else if (!strncmp(line, "scale ", 6)) {
 		float n = snap_scale(strtof(line + 6, NULL));
@@ -641,8 +582,7 @@ static void run(char *line) {
 	}
 	else if (!strncmp(line, "nvim ", 5)) {
 		snprintf(S.nvim_sock, sizeof S.nvim_sock, "%s", line + 5);
-		S.nvim_tl = S.focus ? S.focus :
-			(!wl_list_empty(&S.toplevels) ? wl_container_of(S.toplevels.next, (struct toplevel *)0, link) : NULL);
+		S.nvim_tl = S.focus ? S.focus : first();
 	}
 	else if (!strcmp(line, "quit")) wl_display_terminate(S.display);
 	else wlr_log(WLR_ERROR, "nwc: unknown command '%s'", line);
@@ -689,8 +629,6 @@ static int listen_sock(void) {
 	return 0;
 }
 
-#define ADD(sig, l, fn) ((l).notify = (fn), wl_signal_add(&(sig), &(l)))
-
 int main(int argc, char *argv[]) {
 	wlr_log_init(WLR_INFO, NULL);
 	char *startup = NULL;
@@ -714,9 +652,12 @@ int main(int argc, char *argv[]) {
 	wlr_fractional_scale_manager_v1_create(S.display, 1);
 
 	wl_list_init(&S.outputs);
-	x_init();
 	int mm_w = 0, mm_h = 0;
-	x_read(&S.pw, &S.ph, &mm_w, &mm_h);
+	xcb_screen_t *xs = x_init();
+	if (xs) {
+		S.pw = xs->width_in_pixels, S.ph = xs->height_in_pixels;
+		mm_w = xs->width_in_millimeters, mm_h = xs->height_in_millimeters;
+	}
 	const char *se = getenv("NWC_SCALE");
 	if (se && *se) S.scale = snap_scale(strtof(se, NULL));
 	else S.scale = scale_from_mm(S.pw, S.ph, mm_w, mm_h);
@@ -761,18 +702,8 @@ int main(int argc, char *argv[]) {
 
 	unlink(S.sock);
 	wl_display_destroy_clients(S.display);
-	wl_list_remove(&S.new_output.link);
-	wl_list_remove(&S.layout_change.link);
-	wl_list_remove(&S.new_toplevel.link);
-	wl_list_remove(&S.new_popup.link);
-	wl_list_remove(&S.motion.link);
-	wl_list_remove(&S.motion_abs.link);
-	wl_list_remove(&S.button.link);
-	wl_list_remove(&S.axis.link);
-	wl_list_remove(&S.frame.link);
-	wl_list_remove(&S.new_input.link);
-	wl_list_remove(&S.set_cursor.link);
-	wl_list_remove(&S.set_selection.link);
+	RM(&S.new_output, &S.layout_change, &S.new_toplevel, &S.new_popup, &S.motion, &S.motion_abs,
+		&S.button, &S.axis, &S.frame, &S.new_input, &S.set_cursor, &S.set_selection);
 	wlr_scene_node_destroy(&S.scene->tree.node);
 	wlr_xcursor_manager_destroy(S.xcursor);
 	wlr_cursor_destroy(S.cursor);
