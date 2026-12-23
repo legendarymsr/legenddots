@@ -256,6 +256,7 @@ C_SRC = [==[
 #include <wlr/types/wlr_subcompositor.h>
 #include <wlr/types/wlr_viewporter.h>
 #include <wlr/types/wlr_xcursor_manager.h>
+#include <wlr/types/wlr_xdg_decoration_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/log.h>
 #include <xcb/randr.h>
@@ -269,7 +270,8 @@ C_SRC = [==[
 #define DEFAULT_TERM "foot -o csd.preferred=none"
 
 struct toplevel { struct wl_list link; struct wlr_xdg_toplevel *xdg; struct wlr_scene_tree *tree; int full;
-	struct wl_listener map, unmap, commit, destroy, fullscreen; };
+	struct wlr_xdg_toplevel_decoration_v1 *deco;
+	struct wl_listener map, unmap, commit, destroy, fullscreen, deco_mode, deco_destroy; };
 struct popup { struct wlr_xdg_popup *xdg; struct wl_listener commit, destroy; };
 struct output { struct wl_list link; struct wlr_output *wlr; struct wl_listener frame, request_state, destroy; };
 struct keyboard { struct wlr_keyboard *wlr; struct wl_listener modifiers, key, destroy; };
@@ -287,7 +289,7 @@ static struct {
 	xcb_connection_t *xcb; xcb_window_t xroot; uint8_t randr_base; // randr_base 0: no RandR
 	char sock[108];
 	struct wl_listener new_output, new_toplevel, new_popup, layout_change, new_input,
-		motion, motion_abs, button, axis, frame, set_cursor, set_selection;
+		motion, motion_abs, button, axis, frame, set_cursor, set_selection, new_deco;
 } S;
 static void run(const char *line);
 static struct toplevel *first(void) {
@@ -505,10 +507,29 @@ CB(tl_unmap) {
 	}
 	arrange();
 }
+// server-side decorations, i.e. none: clients drop their titlebars and borders
+static void deco_apply(struct toplevel *t) {
+	if (t->deco && t->xdg->base->initialized)
+		wlr_xdg_toplevel_decoration_v1_set_mode(t->deco, WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+}
+CB(deco_mode) { SELF(toplevel, deco_mode); deco_apply(self); }
+CB(deco_destroy) { SELF(toplevel, deco_destroy); RM(&self->deco_mode, &self->deco_destroy); self->deco = NULL; }
+CB(new_deco) {
+	struct wlr_xdg_toplevel_decoration_v1 *d = data;
+	struct wlr_scene_tree *tree = d->toplevel->base->data;
+	struct toplevel *t = tree ? tree->node.data : NULL;
+	if (!t) return;
+	t->deco = d;
+	ADD(d->events.request_mode, t->deco_mode, deco_mode);
+	ADD(d->events.destroy, t->deco_destroy, deco_destroy);
+	deco_apply(t);
+}
 CB(tl_commit) {
 	SELF(toplevel, commit);
 	wlr_fractional_scale_v1_notify_scale(self->xdg->base->surface, S.scale);
-	if (self->xdg->base->initial_commit) wlr_xdg_toplevel_set_size(self->xdg, 0, 0);
+	if (!self->xdg->base->initial_commit) return;
+	wlr_xdg_toplevel_set_size(self->xdg, 0, 0);
+	deco_apply(self);
 }
 CB(tl_fullscreen) { // client requests (F11 and the like)
 	SELF(toplevel, fullscreen);
@@ -518,6 +539,7 @@ CB(tl_fullscreen) { // client requests (F11 and the like)
 CB(tl_destroy) {
 	SELF(toplevel, destroy);
 	RM(&self->map, &self->unmap, &self->commit, &self->destroy, &self->fullscreen);
+	if (self->deco) RM(&self->deco_mode, &self->deco_destroy);
 	free(self);
 }
 CB(new_toplevel) {
@@ -749,6 +771,7 @@ int main(int argc, char *argv[]) {
 	wlr_data_device_manager_create(S.display);
 	wlr_viewporter_create(S.display);
 	wlr_fractional_scale_manager_v1_create(S.display, 1);
+	ADD(wlr_xdg_decoration_manager_v1_create(S.display)->events.new_toplevel_decoration, S.new_deco, new_deco);
 
 	// scale: $NWC_SCALE, else the X screen's DPI / 96, snapped to quarters
 	wl_list_init(&S.outputs);
@@ -800,7 +823,7 @@ int main(int argc, char *argv[]) {
 	unlink(S.sock);
 	wl_display_destroy_clients(S.display);
 	RM(&S.new_output, &S.layout_change, &S.new_toplevel, &S.new_popup, &S.motion, &S.motion_abs,
-		&S.button, &S.axis, &S.frame, &S.new_input, &S.set_cursor, &S.set_selection);
+		&S.button, &S.axis, &S.frame, &S.new_input, &S.set_cursor, &S.set_selection, &S.new_deco);
 	wlr_scene_node_destroy(&S.scene->tree.node);
 	wlr_xcursor_manager_destroy(S.xcursor);
 	wlr_cursor_destroy(S.cursor);
