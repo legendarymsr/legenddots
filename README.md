@@ -490,7 +490,7 @@ Also `:Nwc start [command]|status`, `:Nwc scale <n>`, and `:NwcSpawn <command>`.
 From Lua: `require("nwc").send("focus next")`. From a shell inside the
 compositor: `echo 'focus next' | nc -U "$NWC_SOCK"`. The socket takes one
 command per line: `focus next`, `focus prev`, `close`, `fullscreen`,
-`exec <command>`, `scale <n>`, `nvim <sock>`, `quit`.
+`exec <command>`, `scale <n>`, `quit`.
 
 **Scale.** On a phone everything looks tiny at scale 1. Set `NWC_SCALE` before
 starting (try `2.5` on a ~1080p panel, or `3` if that's still small), or run
