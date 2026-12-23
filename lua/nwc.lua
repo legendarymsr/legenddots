@@ -66,13 +66,10 @@ local function external_launcher()
   return nil
 end
 
+-- in a terminal that stays open until Enter (so fastfetch, ls ... can be read)
 local function term_exec(cmd)
   local t = terminal()
-  local bin = t:match("^%S+")
-  if bin == "foot" then
-    return t .. " sh -c " .. vim.fn.shellescape(cmd)
-  end
-  return t .. " -e sh -c " .. vim.fn.shellescape(cmd)
+  return t .. (t:match("^%S+") == "foot" and "" or " -e") .. " sh -c " .. vim.fn.shellescape(require("launcher").hold(cmd))
 end
 
 -- ── socket ───────────────────────────────────────────────────────────────────

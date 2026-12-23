@@ -18,6 +18,22 @@ end
 local function hold(cmd)
   return cmd .. "; printf '\\n[%s exited %d, Enter to close] ' " .. vim.fn.shellescape(cmd) .. " $?; read -r _"
 end
+M.hold = hold
+
+-- GUI app? Links a display library, or has a non-terminal .desktop entry. Only run on the picked command.
+local GUI_SH = [=[case $1 in sh|bash|dash|zsh|env) exit 1;; esac # .desktop wrappers use these
+p=$(command -v "$1") || exit 1
+{ readelf -d "$p" || llvm-readelf -d "$p" || ldd "$p"; } 2>/dev/null | grep -qiE 'lib(wayland-client|x11|xcb|gtk|qt[0-9]|sdl)' && exit 0
+for d in "${XDG_DATA_HOME:-$HOME/.local/share}/applications" "${PREFIX:-/usr}/share/applications" /usr/share/applications; do
+  for f in $(grep -lE "^Exec=([^ ]*/)?$1([[:space:]]|\$)" "$d"/*.desktop 2>/dev/null); do grep -q '^Terminal=true' "$f" || exit 0; done
+done
+exit 1]=]
+function M.is_gui(cmd)
+  local bin = cmd:match("^%S+")
+  if not bin then return false end
+  vim.fn.system({ "sh", "-c", GUI_SH, "sh", bin })
+  return vim.v.shell_error == 0
+end
 
 function M.terminal_argv(cmd)
   local wrapped, gui = hold(cmd), vim.env.WAYLAND_DISPLAY or vim.env.DISPLAY
@@ -85,7 +101,7 @@ function M.open(opts)
         actions.close(buf)
         local typed = q:find(" ") or not sel
         local cmd = typed and q or sel[1]
-        if cmd ~= "" then on_select({ name = cmd, cmd = cmd, terminal = typed and true or false }) end
+        if cmd ~= "" then on_select({ name = cmd, cmd = cmd, terminal = not M.is_gui(cmd) }) end
       end)
       return true
     end,
