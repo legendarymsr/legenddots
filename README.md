@@ -72,7 +72,6 @@ legenddots/
 ├── lua/videdit.lua            :VidEdit — plain-text video timelines (ffmpeg + mpv)
 ├── lua/nx11wm.lua             :Nx11wm — NX11WM (Neovim X11 Window Manager)
 ├── lua/nwc.lua                :Nwc — NWC (Neovim Wayland Compositor)
-├── nwc/                       NWC — a minimal wlroots compositor (nwc.c, Makefile)
 ├── init.el                    Emacs config
 ├── alacritty.toml             Terminal (Tokyo Night, 95% opacity)
 ├── tmux.conf                  tmux (Tokyo Night, vi-mode, hjkl — mirrors nvim)
@@ -421,8 +420,10 @@ Quitting Neovim ends the WM; the other windows keep running untiled.
 
 ### Neovim as a Wayland compositor (`:Nwc`)
 
-NWC (Neovim Wayland Compositor) lives in `nwc/nwc.c`. It is a minimal wlroots
-compositor (about 600 lines of C, trimmed down from wlroots' *tinywl*): xdg-shell windows and popups (menus), master/stack
+NWC (Neovim Wayland Compositor) lives entirely in `lua/nwc.lua`: the C source is
+embedded there and `:Nwc start` compiles it once into `~/.cache/nwc/nwc-<hash>`
+(`:Nwc build` forces a rebuild). It is a minimal wlroots
+compositor (under 600 lines of C, trimmed down from wlroots' *tinywl*): xdg-shell windows and popups (menus), master/stack
 tiling, click to focus, clipboard, no decorations, no mouse grabs. It has a handful of
 Alt keys of its own that work in any window (below); Neovim does the rest. The compositor listens on
 a Unix socket (`$NWC_SOCK`, default `$XDG_RUNTIME_DIR/nwc.sock`, mode 0600) and
@@ -434,7 +435,6 @@ Termux (native), with the Termux:X11 app. nwc opens as a window inside it:
 ```sh
 pkg install x11-repo && pkg install wlroots clang make pkg-config wayland-protocols foot termux-x11-nightly
 bash ~/legenddots/termux/dotfiles.sh   # links init.lua and lua/
-make -C ~/legenddots/nwc install
 termux-x11 :1 &
 DISPLAY=:1 nvim -c 'Nwc start'
 ```
@@ -451,8 +451,8 @@ ships a `termuxgui` backend):
 WLR_BACKENDS=tgui nvim -c 'Nwc start'
 ```
 
-On a Gentoo TTY run it straight, no Neovim needed first:
-`nwc -s 'foot -o csd.preferred=none nvim'`.
+On a Gentoo TTY run the built binary straight (`:Nwc build` prints its path):
+`~/.cache/nwc/nwc-<hash> -s 'foot -o csd.preferred=none nvim'`.
 
 Keys. The **Alt keys** are caught by the compositor itself, so they work from
 whichever window has focus (Firefox, foot, anything) and are not passed on to that

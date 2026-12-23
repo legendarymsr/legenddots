@@ -1,6 +1,6 @@
 # NWC on Termux
 
-[NWC](../nwc/nwc.c) (Neovim Wayland Compositor) is this repo's minimal [wlroots](https://gitlab.freedesktop.org/wlroots/wlroots)
+[NWC](../lua/nwc.lua) (Neovim Wayland Compositor) is this repo's minimal [wlroots](https://gitlab.freedesktop.org/wlroots/wlroots)
 compositor, driven from Neovim (`:Nwc`, `lua/nwc.lua`). On Termux it runs in two
 ways, both using the wlroots 0.20.2 package from x11-repo (built with the
 `x11` and `termuxgui` backends):
@@ -56,7 +56,7 @@ On a Linux TTY (for example gentoo), skip the Android apps and run
 # in Termux
 pkg install git
 git clone https://github.com/legendarymsr/legenddots ~/legenddots
-bash ~/legenddots/termux/setup.sh     # installs deps, builds nwc/
+bash ~/legenddots/termux/setup.sh     # installs deps, builds nwc
 bash ~/legenddots/termux/start        # starts Termux:X11 + nvim -c 'Nwc start'
 ```
 
@@ -83,7 +83,6 @@ WLR_BACKENDS=tgui nvim -c 'Nwc start'
 Or by hand on Termux:X11, without `start`:
 
 ```sh
-make -C ~/legenddots/nwc
 termux-x11 :1 &
 DISPLAY=:1 nvim -c 'Nwc start'
 ```
@@ -424,7 +423,7 @@ for video.
 ## The wlroots-version caveat (important)
 
 **wlroots does not promise a stable API** — struct fields and function
-signatures change between minor releases. `nwc/nwc.c` targets the **wlroots 0.20**
+signatures change between minor releases. nwc (the C embedded in `lua/nwc.lua`) targets the **wlroots 0.20**
 API, which is what Termux's x11-repo ships (0.20.2, with `x11` and `termuxgui`
 backends). Check what you have:
 
@@ -445,10 +444,8 @@ pkg-config --modversion wlroots-0.20 2>/dev/null || pkg-config --list-all | grep
 
 | File | What |
 |------|------|
-| `../nwc/nwc.c` | the compositor (xdg-shell, popups, tiling, control socket) |
-| `../nwc/Makefile` | builds against wlroots 0.20 |
-| `../lua/nwc.lua` | `:Nwc` — Neovim talks to the compositor over the socket |
-| `setup.sh` | installs Termux deps and builds `nwc/` |
+| `../lua/nwc.lua` | `:Nwc` and the embedded compositor (xdg-shell, popups, tiling, control socket), built into `~/.cache/nwc` |
+| `setup.sh` | installs Termux deps and builds nwc |
 | `start` | launches Termux:X11 and runs `nvim -c 'Nwc start'` nested in it |
 | `launcher` | fzf-in-foot fallback for `:Nwc launcher` |
 | `rofi-launch` | rofi helper that avoids layer-shell when nested in Termux:X11 |

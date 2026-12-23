@@ -7,12 +7,11 @@ set -e
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$DIR/.." && pwd)"
 
-if ! make -C "$ROOT/nwc"; then
+# compile the compositor embedded in lua/nwc.lua (cached in ~/.cache/nwc; instant when unchanged)
+if ! nvim --headless -u NONE --cmd "set rtp^=$ROOT" -c 'lua local b, e = require("nwc").build(); io.stderr:write((b or e) .. "\n"); os.exit(b and 0 or 1)'; then
   echo "build failed — run the full setup: bash $DIR/setup.sh" >&2
   exit 1
 fi
-# so :Nwc start finds the binary built in the repo
-export PATH="$ROOT/nwc:$PATH"
 
 # Wayland/X need a runtime dir; Termux sets $TMPDIR to $PREFIX/tmp.
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-${TMPDIR:-$PREFIX/tmp}}"

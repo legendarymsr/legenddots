@@ -410,7 +410,7 @@ vim.api.nvim_create_user_command("Nx11wm", function(o) require("nx11wm").cmd(o.f
   desc = "X11 window manager: start|stop|status|next|prev|zoom|close|float|layout|view|send|nvim|term|launcher|spawn",
   complete = function(_, line)
     if #vim.split(line, "%s+") > 2 then return {} end
-    return { "start", "stop", "status", "next", "prev", "zoom", "close", "float", "layout",
+    return { "start", "stop", "status", "build", "next", "prev", "zoom", "close", "float", "layout",
       "view", "send", "nvim", "term", "launcher", "spawn", "grow", "shrink" }
   end,
 })
@@ -418,12 +418,12 @@ vim.api.nvim_create_user_command("Nx11wmSpawn", function(o) require("nx11wm").cm
   nargs = "+", complete = "shellcmd", desc = "Run a program under the Neovim window manager",
 })
 
--- 9. NWC (Neovim Wayland Compositor — nwc/, lua/nwc.lua)
+-- 9. NWC (Neovim Wayland Compositor — lua/nwc.lua, C source embedded)
 -- Stubs again: nothing loads until :Nwc. Inside the compositor $NWC_SOCK is
 -- set, so the keys below work from the Neovim running in its foot window.
 vim.api.nvim_create_user_command("Nwc", function(o) require("nwc").cmd(o.fargs) end, {
   nargs = "*",
-  desc = "Wayland compositor: start|stop|status|next|prev|close|full|term|launcher|spawn|scale",
+  desc = "Wayland compositor: start|stop|status|build|next|prev|close|full|term|launcher|spawn|scale",
   complete = function(_, line)
     if #vim.split(line, "%s+") > 2 then return {} end
     return { "start", "stop", "status", "next", "prev", "close", "full", "term", "launcher", "spawn", "scale" }
