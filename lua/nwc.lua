@@ -136,6 +136,7 @@ function M.popup()
   end) })
   require("launcher").open({
     title = "NWC Launcher",
+    layout_config = { width = 0.99, height = 0.99 }, -- fill the floating window
     on_select = function(e) picked = true M.send(exec_entry(e), true, quit) end,
   })
 end
@@ -299,14 +300,25 @@ static const char *env_or(const char *name, const char *def) {
 	const char *v = getenv(name);
 	return v && *v ? v : def;
 }
+// the Alt+d launcher (foot -a nwc-launcher) floats, centred, above the tiles
+static int floating(struct toplevel *t) { return t->xdg->app_id && !strcmp(t->xdg->app_id, "nwc-launcher"); }
 static void arrange(void) {
 	struct wlr_box b = {0};
 	wlr_output_layout_get_box(S.layout, NULL, &b);
-	int n = wl_list_length(&S.toplevels), i = 0, wide = b.width >= b.height;
+	int n = 0, i = 0, wide = b.width >= b.height;
 	struct toplevel *t;
+	wl_list_for_each(t, &S.toplevels, link) n += !floating(t);
 	wl_list_for_each(t, &S.toplevels, link) {
 		struct wlr_box r = b;
-		if (!t->full && n > 1) {
+		int fl = floating(t);
+		if (fl) {
+			if (!t->full) {
+				r.width = b.width * 3 / 4 < 640 ? b.width * 3 / 4 : 640;
+				r.height = b.height * 45 / 100 < 420 ? b.height * 45 / 100 : 420;
+				r.x += (b.width - r.width) / 2, r.y += (b.height - r.height) / 2;
+			}
+			wlr_scene_node_raise_to_top(&t->tree->node);
+		} else if (!t->full && n > 1) {
 			// landscape: master left, stack right; portrait: master top, stack below
 			int *pos = wide ? &r.x : &r.y, *len = wide ? &r.width : &r.height;
 			int *spos = wide ? &r.y : &r.x, *slen = wide ? &r.height : &r.width;
@@ -317,11 +329,11 @@ static void arrange(void) {
 				*slen /= n - 1; *spos += (i - 1) * *slen;
 			}
 		}
-		i++;
+		i += !fl;
 		wlr_scene_node_set_position(&t->tree->node, r.x, r.y);
 		wlr_xdg_toplevel_set_fullscreen(t->xdg, t->full);
 		// tiled: fill the tile exactly (foot would otherwise snap to whole cells)
-		wlr_xdg_toplevel_set_tiled(t->xdg, t->full ? WLR_EDGE_NONE :
+		wlr_xdg_toplevel_set_tiled(t->xdg, t->full || fl ? WLR_EDGE_NONE :
 			WLR_EDGE_TOP | WLR_EDGE_BOTTOM | WLR_EDGE_LEFT | WLR_EDGE_RIGHT);
 		wlr_xdg_toplevel_set_size(t->xdg, r.width, r.height);
 	}
@@ -355,10 +367,12 @@ static void spawn(const char *cmd) {
 static void launcher(void) {
 	const char *ext = env_or("NWC_LAUNCHER", NULL);
 	if (ext) return spawn(ext);
+	const char *term = env_or("NWC_TERMINAL", DEFAULT_TERM);
+	int foot = !strncmp(term, "foot", 4) && (!term[4] || term[4] == ' '); // other terminals just tile
 	char cmd[512];
-	snprintf(cmd, sizeof cmd, "%s nvim -u NONE --noplugin -n -i NONE -c \"lua "
+	snprintf(cmd, sizeof cmd, "%s%s nvim -u NONE --noplugin -n -i NONE -c \"lua "
 		"vim.opt.rtp:prepend(vim.fn.stdpath('config')) require('nwc').popup()\"",
-		env_or("NWC_TERMINAL", DEFAULT_TERM));
+		term, foot ? " -a nwc-launcher" : "");
 	spawn(cmd);
 }
 

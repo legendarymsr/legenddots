@@ -75,7 +75,7 @@ function M.open(opts)
   opts = opts or {}
   local actions, state = require("telescope.actions"), require("telescope.actions.state")
   local on_select = opts.on_select or function(e) M.launch_tui(e.cmd) end
-  require("telescope.pickers").new(require("telescope.themes").get_dropdown({ previewer = false }), {
+  require("telescope.pickers").new(require("telescope.themes").get_dropdown({ previewer = false, layout_config = opts.layout_config }), {
     prompt_title = opts.title or "Launcher",
     finder = require("telescope.finders").new_table({ results = M.executables() }),
     sorter = require("telescope.config").values.generic_sorter({}),
