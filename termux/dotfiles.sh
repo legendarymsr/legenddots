@@ -14,6 +14,7 @@
 #   suckless/vis/themes/*.lua    -> $PREFIX/share/vis/themes/tokyonight.lua (Tokyo Night)
 #   suckless/vi/exrc             -> ~/.exrc                             (POSIX vi baseline)
 #   termux/colors.properties     -> ~/.termux/colors.properties         (Tokyo Night: Termux + st)
+#   foot/foot.ini                -> ~/.config/foot/foot.ini             (Tokyo Night: foot)
 set -u
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -68,6 +69,7 @@ link "$REPO/suckless/vis/visrc.lua"              "$HOME/.config/vis/visrc.lua"
 link "$REPO/suckless/vis/themes/tokyonight.lua"  "$PREFIX/share/vis/themes/tokyonight.lua"
 link "$REPO/suckless/vi/exrc"                    "$HOME/.exrc"
 link "$REPO/termux/colors.properties"            "$HOME/.termux/colors.properties"
+link "$REPO/foot/foot.ini"                       "$HOME/.config/foot/foot.ini"
 
 # 4. cleanup of earlier versions of this script:
 #  a) it used to link ~/.vimrc to the (now removed) vim config — drop that dangling link
