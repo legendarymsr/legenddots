@@ -464,7 +464,7 @@ window:
 | `Alt+f` | toggle the focused window fullscreen |
 | `Alt+Shift+c` | close the focused window |
 | `Alt+Return` / `Alt+Shift+Return` | new terminal (`$NWC_TERMINAL`, else `foot -o csd.preferred=none`) |
-| `Alt+d` | focuses Neovim and opens the built-in fuzzy-finder launcher (`$NWC_LAUNCHER` overrides) |
+| `Alt+d` | opens the launcher in its own window: a bare Neovim (no `init.lua`, only Telescope) that closes on pick or cancel (`$NWC_LAUNCHER` overrides) |
 | `Alt+Esc` | quit the compositor |
 
 `Alt+h`, `Alt+l` and `Alt+Space` are deliberately left alone: tmux uses them

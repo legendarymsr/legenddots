@@ -98,7 +98,7 @@ has focus and are not passed on to it:
 | `Alt+f` | toggle the focused window fullscreen |
 | `Alt+Shift+c` | close the focused window |
 | `Alt+Return` / `Alt+Shift+Return` | new terminal (`$NWC_TERMINAL`, else `foot -o csd.preferred=none`) |
-| `Alt+d` | launcher (`$NWC_LAUNCHER`, else fuzzel) |
+| `Alt+d` | launcher in its own bare-Neovim window (`$NWC_LAUNCHER` overrides) |
 | `Alt+Esc` | quit nwc |
 
 On the phone, `Alt` comes from the extra-keys row or a hardware keyboard. `Alt+h`,

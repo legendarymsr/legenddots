@@ -82,51 +82,62 @@ local function sock_path()
   return sock or (env ~= "" and env or nil)
 end
 
--- M.send("focus next"): one command, one connection
-function M.send(cmd, quiet)
+-- M.send("focus next"): one command, one connection; done() runs once it is written (or failed)
+function M.send(cmd, quiet, done)
+  done = done or function() end
   local path = sock_path()
   if not path then
     if not quiet then notify("not running — :Nwc start", vim.log.levels.WARN) end
-    return
+    return done()
   end
   local pipe = vim.uv.new_pipe(false)
   pipe:connect(path, function(err)
     if err then
       pipe:close()
       if not quiet then notify("can't reach " .. path .. " (" .. err .. ")", vim.log.levels.ERROR) end
-      return
+      return done()
     end
     pipe:write(cmd .. "\n", function()
-      pipe:shutdown(function() pipe:close() end)
+      pipe:shutdown(function() pipe:close() done() end)
     end)
   end)
 end
 
--- Register this Neovim's RPC server with nwc so global Alt+d can focus it and open the launcher.
-function M.register_nvim()
-  local srv = vim.v.servername
-  if not sock_path() or not srv or srv == "" then return end
-  M.send("nvim " .. srv, true)
-end
+local function exec_entry(e) return "exec " .. (e.terminal and term_exec(e.cmd) or e.cmd) end
 
 function M.launcher()
   local ext = external_launcher()
   if ext then return M.send("exec " .. ext) end
   if not sock_path() then return notify("not running — :Nwc start", vim.log.levels.WARN) end
-  M.register_nvim()
   vim.schedule(function()
-    require("launcher").open({
-      mode = "gui",
-      title = "NWC Launcher",
-      on_select = function(entry)
-        if entry.terminal then
-          M.send("exec " .. term_exec(entry.cmd))
-        else
-          M.send("exec " .. entry.cmd)
-        end
-      end,
-    })
+    require("launcher").open({ title = "NWC Launcher", on_select = function(e) M.send(exec_entry(e)) end })
   end)
+end
+
+-- Alt+d: the compositor runs this in a bare `nvim -u NONE` in a terminal window.
+-- Only the config dir, telescope and plenary go on 'rtp'; quits on pick or cancel.
+function M.popup()
+  local data = vim.fn.stdpath("data")
+  for _, p in ipairs(vim.fn.glob(data .. "/site/pack/*/*/{plenary,telescope}.nvim", false, true)) do
+    vim.opt.rtp:append(p)
+  end
+  for k, v in pairs({ termguicolors = true, laststatus = 0, cmdheight = 0, showmode = false,
+    ruler = false, number = false, signcolumn = "no" }) do vim.o[k] = v end
+  local picked
+  local quit = vim.schedule_wrap(function() vim.cmd("qa!") end)
+  for _, k in ipairs({ "q", "<C-c>" }) do vim.keymap.set("n", k, quit) end
+  -- cancelled (Esc, <C-c>, q, :q, ...): the prompt window is gone and nothing was picked
+  vim.api.nvim_create_autocmd("WinClosed", { callback = vim.schedule_wrap(function()
+    if picked then return end
+    for _, w in ipairs(vim.api.nvim_list_wins()) do
+      if vim.bo[vim.api.nvim_win_get_buf(w)].filetype == "TelescopePrompt" then return end
+    end
+    vim.cmd("qa!")
+  end) })
+  require("launcher").open({
+    title = "NWC Launcher",
+    on_select = function(e) picked = true M.send(exec_entry(e), true, quit) end,
+  })
 end
 
 -- ── start / stop ─────────────────────────────────────────────────────────────
@@ -224,9 +235,9 @@ C_SRC = [==[
 // nwc — Neovim Wayland Compositor, a minimal wlroots 0.20 compositor (from tinywl, CC0).
 // Master/stack tiling, no decorations, no mouse grabs. Alt keys caught in any window:
 //   Alt+j/k focus next/prev  Alt+f fullscreen  Alt+Shift+c close  Alt+(Shift+)Return terminal
-//   Alt+d launcher (Neovim, or $NWC_LAUNCHER)  Alt+Esc quit   (Alt+h/l/Space are left to tmux)
+//   Alt+d launcher (bare Neovim + Telescope, or $NWC_LAUNCHER)  Alt+Esc quit   (Alt+h/l/Space: tmux's)
 // Commands on $NWC_SOCK, one per line:
-//   focus next|focus prev|close|fullscreen|exec <cmd>|scale <n>|nvim <sock>|quit
+//   focus next|focus prev|close|fullscreen|exec <cmd>|scale <n>|quit
 #define _GNU_SOURCE
 #include <errno.h>
 #include <signal.h>
@@ -272,11 +283,11 @@ static struct {
 	struct wlr_output_layout *layout; struct wlr_xdg_shell *xdg_shell; struct wlr_seat *seat;
 	struct wlr_cursor *cursor; struct wlr_xcursor_manager *xcursor;
 	struct wl_list toplevels, outputs;
-	struct toplevel *focus, *nvim_tl;
+	struct toplevel *focus;
 	float scale;
 	int pw, ph;             // X root / output size in pixels (0 = preferred mode)
 	xcb_connection_t *xcb; xcb_window_t xroot; uint8_t randr_base; // randr_base 0: no RandR
-	char sock[108], nvim_sock[108];
+	char sock[108];
 	struct wl_listener new_output, new_toplevel, new_popup, layout_change, new_input,
 		motion, motion_abs, button, axis, frame, set_cursor, set_selection;
 } S;
@@ -331,27 +342,23 @@ static void cycle(int dir) {
 	if (l == &S.toplevels) l = dir > 0 ? l->next : l->prev;
 	if (l != &S.toplevels) focus(wl_container_of(l, (struct toplevel *)0, link));
 }
-static void spawnv(char *const argv[]) {
+static void spawn(const char *cmd) {
 	if (fork() == 0) {
 		signal(SIGCHLD, SIG_DFL);
 		setsid();
-		execvp(argv[0], argv);
+		execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
 		_exit(1);
 	}
 }
-static void spawn(const char *cmd) { spawnv((char *const[]){"/bin/sh", "-c", (char *)cmd, NULL}); }
-// Alt+d: focus the registered Neovim and ask it for the launcher, else open one in a terminal
+
+// Alt+d: a bare Neovim (no init.lua, plugins, swap or shada) showing only the launcher
 static void launcher(void) {
 	const char *ext = env_or("NWC_LAUNCHER", NULL);
 	if (ext) return spawn(ext);
-	if (S.nvim_sock[0] && access(S.nvim_sock, F_OK) == 0) {
-		struct toplevel *t = S.nvim_tl ? S.nvim_tl : first();
-		if (t) focus(t);
-		return spawnv((char *const[]){"nvim", "--server", S.nvim_sock,
-			"--remote-expr", "luaeval('require(\"nwc\").launcher()')", NULL});
-	}
 	char cmd[512];
-	snprintf(cmd, sizeof cmd, "%s nvim -c 'Nwc launcher'", env_or("NWC_TERMINAL", DEFAULT_TERM));
+	snprintf(cmd, sizeof cmd, "%s nvim -u NONE --noplugin -n -i NONE -c \"lua "
+		"vim.opt.rtp:prepend(vim.fn.stdpath('config')) require('nwc').popup()\"",
+		env_or("NWC_TERMINAL", DEFAULT_TERM));
 	spawn(cmd);
 }
 
@@ -480,7 +487,6 @@ CB(tl_map) {
 CB(tl_unmap) {
 	SELF(toplevel, unmap);
 	wl_list_remove(&self->link);
-	if (S.nvim_tl == self) S.nvim_tl = NULL;
 	if (S.focus == self) {
 		S.focus = NULL;
 		if (first()) focus(first());
@@ -500,7 +506,6 @@ CB(tl_fullscreen) { // client requests (F11 and the like)
 }
 CB(tl_destroy) {
 	SELF(toplevel, destroy);
-	if (S.nvim_tl == self) S.nvim_tl = NULL;
 	RM(&self->map, &self->unmap, &self->commit, &self->destroy, &self->fullscreen);
 	free(self);
 }
@@ -673,9 +678,6 @@ static void run(const char *line) {
 		S.scale = n;
 		wlr_log(WLR_INFO, "nwc: scale %.2f", S.scale);
 		commit_outputs();
-	} else if (!strncmp(line, "nvim ", 5)) {
-		snprintf(S.nvim_sock, sizeof S.nvim_sock, "%s", line + 5);
-		S.nvim_tl = S.focus ? S.focus : first();
 	} else if (!strcmp(line, "quit")) wl_display_terminate(S.display);
 	else wlr_log(WLR_ERROR, "nwc: unknown command '%s'", line);
 }
@@ -724,7 +726,7 @@ int main(int argc, char *argv[]) {
 	char *startup = NULL;
 	if (argc == 3 && !strcmp(argv[1], "-s")) startup = argv[2];
 	else if (argc != 1) return fprintf(stderr, "usage: nwc [-s command]\n"), 1;
-	signal(SIGCHLD, SIG_IGN); // reaped for us; spawnv() restores it for children
+	signal(SIGCHLD, SIG_IGN); // reaped for us; spawn() restores it for children
 
 	S.display = wl_display_create();
 	if (!(S.backend = wlr_backend_autocreate(wl_display_get_event_loop(S.display), NULL))) DIE("no backend");

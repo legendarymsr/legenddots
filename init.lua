@@ -435,6 +435,3 @@ vim.api.nvim_create_user_command("NwcSpawn", function(o) require("nwc").cmd({ "s
 for key, sub in pairs({ j = "next", k = "prev", c = "close", f = "full", t = "term", d = "launcher", q = "stop" }) do
   vim.keymap.set("n", "<leader>w" .. key, function() require("nwc").cmd({ sub }) end, { desc = "Nwc " .. sub })
 end
-if vim.env.NWC_SOCK and vim.env.NWC_SOCK ~= "" then
-  vim.schedule(function() require("nwc").register_nvim() end)
-end
